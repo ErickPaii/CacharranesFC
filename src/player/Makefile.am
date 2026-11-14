@@ -113,6 +113,7 @@ sample_player_SOURCES = \
 	sample_field_evaluator.cpp \
 	sample_freeform_message_parser.cpp \
 	sample_player.cpp \
+        python_bridge.cpp \
 	strategy.cpp \
 	main_player.cpp
 

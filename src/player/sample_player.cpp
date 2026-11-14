@@ -28,6 +28,14 @@
 #include <config.h>
 #endif
 
+#include <nlohmann/json.hpp>
+
+#include "basic_actions/body_smart_kick.h"
+#include "basic_actions/body_dribble2008.h"
+#include "basic_actions/body_hold_ball2008.h"
+#include "basic_actions/neck_scan_field.h"
+#include "planner/body_force_shoot.h"
+
 #include "sample_player.h"
 
 #include "strategy.h"
@@ -92,6 +100,7 @@ using namespace rcsc;
  */
 SamplePlayer::SamplePlayer()
     : PlayerAgent(),
+      M_python_bridge(),
       M_communication()
 {
     M_field_evaluator = createFieldEvaluator();
@@ -201,13 +210,27 @@ SamplePlayer::initImpl( CmdLineParser & cmd_parser )
     }
 
     if ( KickTable::instance().read( config().configDir() + "/kick-table" ) )
-    {
-        std::cerr << "Loaded the kick table: ["
-                  << config().configDir() << "/kick-table]"
-                  << std::endl;
-    }
+{
+    std::cerr << "Loaded the kick table: ["
+              << config().configDir() << "/kick-table]"
+              << std::endl;
+}
 
-    return true;
+//
+// connect to Python AI
+//
+if ( ! M_python_bridge.connectToAI( "127.0.0.1", 5000 ) )
+{
+    std::cerr << "PythonBridge: failed to connect to AI."
+              << std::endl;
+}
+else
+{
+    std::cout << "PythonBridge: AI connection established."
+              << std::endl;
+}
+
+return true;
 }
 
 /*-------------------------------------------------------------------*/
@@ -218,8 +241,322 @@ SamplePlayer::initImpl( CmdLineParser & cmd_parser )
 void
 SamplePlayer::actionImpl()
 {
-    if ( this->audioSensor().trainerMessageTime() == world().time() )
+// Construir lista de compañeros visibles
+std::string companeros_json = "[";
+{
+    bool first = true;
+    for ( const auto & t : world().teammates() )
     {
+        if ( ! t ) continue;
+        if ( ! first ) companeros_json += ",";
+        companeros_json += "{\"unum\":" + std::to_string( t->unum() )
+                          + ",\"x\":" + std::to_string( t->pos().x )
+                          + ",\"y\":" + std::to_string( t->pos().y )
+                          + "}";
+        first = false;
+    }
+}
+companeros_json += "]";
+
+// Construir lista de rivales visibles
+std::string rivales_json = "[";
+{
+    bool first = true;
+    for ( const auto & o : world().opponents() )
+    {
+        if ( ! o ) continue;
+        if ( ! first ) rivales_json += ",";
+        rivales_json += "{\"unum\":" + std::to_string( o->unum() )
+                       + ",\"x\":" + std::to_string( o->pos().x )
+                       + ",\"y\":" + std::to_string( o->pos().y )
+                       + "}";
+        first = false;
+    }
+}
+rivales_json += "]";
+//
+// test Python AI connection
+//
+
+//
+// Jugador único en entrenamiento por RL
+//
+/*
+const int UNUM_EN_ENTRENAMIENTO = 9;
+
+if ( world().self().unum() == UNUM_EN_ENTRENAMIENTO )
+{
+double mi_body_angle = world().self().body().degree();
+double dist_pelota = 0.0;
+bool tengo_balon = false;
+double dist_arco_rival = 0.0;
+
+bool posicion_valida = ( std::fabs( world().self().pos().x ) <= 1000.0
+                       && std::fabs( world().self().pos().y ) <= 1000.0 );
+
+if ( posicion_valida )
+{
+    dist_pelota = world().self().pos().dist( world().ball().pos() );
+    tengo_balon = ( dist_pelota <= 1.0 );
+
+    const double ARCO_RIVAL_X = 52.5;
+    const double ARCO_RIVAL_Y = 0.0;
+    rcsc::Vector2D arco_rival( ARCO_RIVAL_X, ARCO_RIVAL_Y );
+    dist_arco_rival = world().self().pos().dist( arco_rival );
+}
+std::string test_state =
+    "{"
+    "\"jugador\":" + std::to_string( world().self().unum() ) +
+    ",\"jugador_x\":" + std::to_string( world().self().pos().x ) +
+    ",\"jugador_y\":" + std::to_string( world().self().pos().y ) +
+    ",\"body_angle\":" + std::to_string( mi_body_angle ) +
+    ",\"pelota_x\":" + std::to_string( world().ball().pos().x ) +
+    ",\"pelota_y\":" + std::to_string( world().ball().pos().y ) +
+    ",\"dist_pelota\":" + std::to_string( dist_pelota ) +
+    ",\"tengo_balon\":" + ( tengo_balon ? "1" : "0" ) +
+    ",\"dist_arco_rival\":" + std::to_string( dist_arco_rival ) +
+    ",\"pelota_pos_count\":" + std::to_string( world().ball().posCount() ) +
+    ",\"game_mode\":\"" + std::string( world().gameMode().type() == rcsc::GameMode::PlayOn ? "play_on" : "before_kick_off" ) + "\"" +
+    ",\"companeros\":" + companeros_json +
+    ",\"rivales\":" + rivales_json +
+    "}";
+
+    if ( M_python_bridge.sendState( test_state ) )
+    {
+        std::string decision = M_python_bridge.receiveDecision();
+        std::cout << "Python AI decision: "
+                  << decision
+                  << std::endl;
+
+        if ( decision.find("\"accion\": \"dash\"" ) != std::string::npos )
+        {
+            double potencia = 100.0;
+            double direccion = 0.0;
+            std::size_t pos = decision.find("\"direccion\":");
+            if ( pos != std::string::npos )
+            {
+                direccion = std::stod( decision.substr( pos + 12 ) );
+            }
+            double body_angle = world().self().body().degree();
+            double direccion_relativa = direccion - body_angle;
+            rcsc::AngleDeg rel_angle( direccion_relativa );
+
+            if ( std::fabs( rel_angle.degree() ) > 15.0 )
+            {
+                this->doTurn( rel_angle );
+                std::cout << ">>> EJECUTANDO TURN <<<"
+                          << " direccion absoluta: " << direccion
+                          << " body: " << body_angle
+                          << " relativa: " << rel_angle.degree()
+                          << std::endl;
+            }
+            else
+            {
+                this->doDash( potencia, rel_angle );
+                std::cout << ">>> EJECUTANDO DASH <<<"
+                          << " direccion absoluta: " << direccion
+                          << " body: " << body_angle
+                          << " relativa: " << rel_angle.degree()
+                          << std::endl;
+            }
+        }
+        else if ( decision.find("\"accion\": \"kick\"" ) != std::string::npos )
+        {
+            double potencia = 100.0;
+            std::size_t pos_pot = decision.find("\"potencia\":");
+            if ( pos_pot != std::string::npos )
+            {
+                potencia = std::stod( decision.substr( pos_pot + 11 ) );
+            }
+            double direccion = 0.0;
+            std::size_t pos = decision.find("\"direccion\":");
+            if ( pos != std::string::npos )
+            {
+                direccion = std::stod( decision.substr( pos + 12 ) );
+            }
+            double body_angle = world().self().body().degree();
+            double direccion_relativa = direccion - body_angle;
+            rcsc::AngleDeg rel_angle( direccion_relativa );
+
+            this->doKick( potencia, rel_angle );
+            std::cout << ">>> EJECUTANDO KICK <<<"
+                      << " direccion absoluta: " << direccion
+                      << " body: " << body_angle
+                      << " relativa: " << rel_angle.degree()
+                      << std::endl;
+        }
+        else if ( decision.find("\"accion\": \"mirar_pelota\"" ) != std::string::npos )
+        {
+            double direccion = 0.0;
+            std::size_t pos = decision.find("\"direccion\":");
+            if ( pos != std::string::npos )
+            {
+                direccion = std::stod( decision.substr( pos + 12 ) );
+            }
+            double body_angle = world().self().body().degree();
+            double direccion_relativa = direccion - body_angle;
+            rcsc::AngleDeg rel_angle( direccion_relativa );
+
+            if ( std::fabs( rel_angle.degree() ) > 10.0 )
+            {
+                this->doTurn( rel_angle );
+                std::cout << ">>> EJECUTANDO TURN (mirar pelota) <<<"
+                          << " relativa: " << rel_angle.degree()
+                          << std::endl;
+            }
+        }
+        else if ( decision.find("\"accion\": \"tackle\"" ) != std::string::npos )
+        {
+            double potencia = 100.0;
+            std::size_t pos = decision.find("\"potencia\":");
+            if ( pos != std::string::npos )
+            {
+                potencia = std::stod( decision.substr( pos + 11 ) );
+            }
+            this->doTackle( potencia, false );
+            std::cout << ">>> EJECUTANDO TACKLE <<<"
+                      << " potencia: " << potencia
+                      << std::endl;
+        }
+    }
+
+    return;   // <-- DESCOMENTADO: crítico, sin esto HELIOS sigue actuando también para este jugador
+}*/
+
+//
+// Intervención RL: solo cuando el jugador en entrenamiento tiene el balón
+//
+//
+// Intervención RL v2: la red elige una habilidad y HELIOS la ejecuta
+//
+const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
+{
+    const int mi_unum = world().self().unum();
+    const bool rl_habilitado = ( mi_unum != 1 )
+                               && ( RL_TODOS_LOS_DE_CAMPO || ( mi_unum >= 7 && mi_unum <= 11 ) );
+
+    if ( world().gameMode().type() == rcsc::GameMode::PlayOn
+         && world().self().isKickable() )
+    {
+        int nuestro_marcador, marcador_rival;
+        if ( world().ourSide() == rcsc::LEFT )
+        {
+            nuestro_marcador = world().gameMode().scoreLeft();
+            marcador_rival   = world().gameMode().scoreRight();
+        }
+        else
+        {
+            nuestro_marcador = world().gameMode().scoreRight();
+            marcador_rival   = world().gameMode().scoreLeft();
+        }
+        const int ciclo = static_cast< int >( world().time().cycle() );
+
+        if ( rl_habilitado )
+        {
+            nlohmann::json estado_json;
+            estado_json["jugador"] = mi_unum;
+            estado_json["jugador_x"] = world().self().pos().x;
+            estado_json["jugador_y"] = world().self().pos().y;
+            estado_json["body_angle"] = world().self().body().degree();
+            estado_json["pelota_x"] = world().ball().pos().x;
+            estado_json["pelota_y"] = world().ball().pos().y;
+            estado_json["pelota_vx"] = world().ball().vel().x;
+            estado_json["pelota_vy"] = world().ball().vel().y;
+            estado_json["ciclo"] = ciclo;
+            estado_json["nuestro_marcador"] = nuestro_marcador;
+            estado_json["marcador_rival"] = marcador_rival;
+
+            nlohmann::json companeros_arr = nlohmann::json::array();
+            for ( const auto & t : world().teammates() )
+            {
+                if ( ! t ) continue;
+                companeros_arr.push_back( { {"unum", t->unum()}, {"x", t->pos().x}, {"y", t->pos().y} } );
+            }
+            estado_json["companeros"] = companeros_arr;
+
+            nlohmann::json rivales_arr = nlohmann::json::array();
+            for ( const auto & o : world().opponents() )
+            {
+                if ( ! o ) continue;
+                rivales_arr.push_back( { {"x", o->pos().x}, {"y", o->pos().y} } );
+            }
+            estado_json["rivales"] = rivales_arr;
+
+            bool rl_actuo = false;
+
+            if ( M_python_bridge.sendState( estado_json.dump() ) )
+            {
+                const std::string respuesta_str = M_python_bridge.receiveDecision();
+                try
+                {
+                    nlohmann::json decision = nlohmann::json::parse( respuesta_str );
+                    const std::string accion = decision.value( "accion", "helios" );
+                    const double tx = decision.value( "x", 0.0 );
+                    const double ty = decision.value( "y", 0.0 );
+                    const double v  = decision.value( "velocidad", 1.0 );
+
+                    if ( accion == "tirar" )
+                    {
+                        rl_actuo = Body_ForceShoot().execute( this );
+                    }
+                    else if ( accion == "pase_seguro" || accion == "pase_adelante" )
+                    {
+                        rl_actuo = Body_SmartKick( rcsc::Vector2D( tx, ty ), v, v * 0.96, 3 ).execute( this );
+                    }
+                    else if ( accion == "conducir" )
+                    {
+                        rl_actuo = Body_Dribble2008( rcsc::Vector2D( tx, ty ), 1.0,
+                                                     rcsc::ServerParam::i().maxDashPower(), 2 ).execute( this );
+                    }
+                    else if ( accion == "proteger" )
+                    {
+                        rl_actuo = Body_HoldBall2008().execute( this );
+                    }
+
+                    if ( rl_actuo )
+                    {
+                        std::cout << ">>> RL " << accion << std::endl;
+                    }
+                }
+                catch ( const nlohmann::json::exception & e )
+                {
+                    std::cerr << "JSON invalido de Python: " << e.what() << std::endl;
+                }
+            }
+
+            if ( rl_actuo )
+            {
+                this->setNeckAction( new Neck_ScanField() );
+                return;
+            }
+            // si Python falló o la habilidad no se pudo ejecutar, sigue HELIOS normal
+        }
+        else
+        {
+            // Observador: solo avisa que este jugador tocó el balón y sigue con HELIOS
+            static int s_ultimo_obs = -100;
+            if ( ciclo - s_ultimo_obs >= 5 )
+            {
+                s_ultimo_obs = ciclo;
+                nlohmann::json obs;
+                obs["observador"] = 1;
+                obs["jugador"] = mi_unum;
+                obs["ciclo"] = ciclo;
+                obs["pelota_x"] = world().ball().pos().x;
+                obs["pelota_y"] = world().ball().pos().y;
+                obs["nuestro_marcador"] = nuestro_marcador;
+                obs["marcador_rival"] = marcador_rival;
+                if ( M_python_bridge.sendState( obs.dump() ) )
+                {
+                    M_python_bridge.receiveDecision();   // respuesta ignorada
+                }
+            }
+        }
+    }
+}
+
+if ( this->audioSensor().trainerMessageTime() == world().time() )
+{
         std::cerr << world().ourTeamName() << ' ' << world().self().unum()
                   << ' ' << world().time()
                   << " receive trainer message["

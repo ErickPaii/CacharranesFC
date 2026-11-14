@@ -27,6 +27,8 @@
 #ifndef SAMPLE_PLAYER_H
 #define SAMPLE_PLAYER_H
 
+#include "python_bridge.h"
+
 #include "action_generator.h"
 #include "field_evaluator.h"
 #include "communication.h"
@@ -37,6 +39,7 @@
 class SamplePlayer
     : public rcsc::PlayerAgent {
 private:
+    PythonBridge M_python_bridge;
 
     Communication::Ptr M_communication;
 
