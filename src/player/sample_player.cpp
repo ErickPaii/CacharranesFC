@@ -429,11 +429,18 @@ std::string test_state =
 //
 // Intervención RL v2: la red elige una habilidad y HELIOS la ejecuta
 //
-const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
+const bool RL_TODOS_LOS_DE_CAMPO = true;    // true = los 10 de campo usan la IA
+
+// Zona de seguridad: la red nunca entreno con el balon en el tercio propio
+// (solo ha visto jugadas en campo rival). Ahi un fallo se paga con gol en
+// contra, asi que dejamos que HELIOS decida. Se mide en coordenadas del propio
+// campo: x_propio < RL_ZONA_SEGURA_X significa "en mi tercio defensivo".
+// Poner RL_ZONA_SEGURA_X muy negativo (p.ej. -60) desactiva la zona.
+const double RL_ZONA_SEGURA_X = -25.0;
 {
     const int mi_unum = world().self().unum();
-    const bool rl_habilitado = ( mi_unum != 1 )
-                               && ( RL_TODOS_LOS_DE_CAMPO || ( mi_unum >= 7 && mi_unum <= 11 ) );
+    const bool rl_por_rol = ( mi_unum != 1 )
+                            && ( RL_TODOS_LOS_DE_CAMPO || ( mi_unum >= 7 && mi_unum <= 11 ) );
 
     if ( world().gameMode().type() == rcsc::GameMode::PlayOn
          && world().self().isKickable() )
@@ -451,8 +458,30 @@ const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
         }
         const int ciclo = static_cast< int >( world().time().cycle() );
 
+        // x del balon en "mi campo": negativa cerca de mi arco, positiva cerca
+        // del rival, sin importar el lado en el que juegue el equipo.
+        const double x_balon_propio = ( world().ourSide() == rcsc::LEFT )
+                                      ? world().ball().pos().x
+                                      : -world().ball().pos().x;
+        const bool en_zona_segura = ( x_balon_propio < RL_ZONA_SEGURA_X );
+        const bool rl_habilitado = rl_por_rol && ! en_zona_segura;
+
         if ( rl_habilitado )
         {
+            // Resumen de timeouts cada ~60 s (600 ciclos). Lo imprime solo el
+            // jugador 7 para no duplicar la linea por cada jugador con IA.
+            if ( mi_unum == 7 )
+            {
+                static int s_ultimo_resumen = -10000;
+                if ( ciclo - s_ultimo_resumen >= 600 )
+                {
+                    s_ultimo_resumen = ciclo;
+                    std::cerr << "[BRIDGE] ciclo=" << ciclo
+                              << " timeouts_acumulados(j7)=" << M_python_bridge.timeoutsTotales()
+                              << std::endl;
+                }
+            }
+
             nlohmann::json estado_json;
             estado_json["jugador"] = mi_unum;
             estado_json["jugador_x"] = world().self().pos().x;
@@ -481,6 +510,15 @@ const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
                 rivales_arr.push_back( { {"x", o->pos().x}, {"y", o->pos().y} } );
             }
             estado_json["rivales"] = rivales_arr;
+
+            // Si la consulta anterior de este jugador expiro por timeout,
+            // avisamos al servidor para que descarte la jugada pendiente y no
+            // la cierre con un estado siguiente que no le corresponde.
+            if ( M_python_bridge.timeoutPrevio() )
+            {
+                estado_json["timeout_previo"] = 1;
+                M_python_bridge.limpiarTimeoutPrevio();
+            }
 
             bool rl_actuo = false;
 
@@ -546,6 +584,14 @@ const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
                 obs["pelota_y"] = world().ball().pos().y;
                 obs["nuestro_marcador"] = nuestro_marcador;
                 obs["marcador_rival"] = marcador_rival;
+                // Propaga timeout_previo tambien por la via observador (p.ej.
+                // si el jugador entro a zona segura justo despues de un timeout),
+                // para que el servidor descarte la jugada pendiente de este jugador.
+                if ( M_python_bridge.timeoutPrevio() )
+                {
+                    obs["timeout_previo"] = 1;
+                    M_python_bridge.limpiarTimeoutPrevio();
+                }
                 if ( M_python_bridge.sendState( obs.dump() ) )
                 {
                     M_python_bridge.receiveDecision();   // respuesta ignorada
