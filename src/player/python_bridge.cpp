@@ -11,7 +11,10 @@
 
 PythonBridge::PythonBridge()
     : M_socket(-1),
-      M_recv_timeout_ms(0)
+      M_port(0),
+      M_recv_timeout_ms(0),
+      M_timeout_previo(false),
+      M_timeouts_totales(0)
 {
 }
 
@@ -20,9 +23,31 @@ PythonBridge::~PythonBridge()
     closeConnection();
 }
 
+void
+PythonBridge::aplicarTimeout()
+{
+    if (M_socket < 0 || M_recv_timeout_ms <= 0)
+    {
+        return;
+    }
+
+    timeval tv{};
+    tv.tv_sec = M_recv_timeout_ms / 1000;
+    tv.tv_usec = (M_recv_timeout_ms % 1000) * 1000;
+    if (setsockopt(M_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+    {
+        std::cerr << "PythonBridge: no se pudo fijar SO_RCVTIMEO (se usa bloqueante)."
+                  << std::endl;
+    }
+}
+
 bool
 PythonBridge::connectToAI(const std::string & host, int port, int recv_timeout_ms)
 {
+    M_host = host;
+    M_port = port;
+    M_recv_timeout_ms = recv_timeout_ms;
+
     M_socket = socket(AF_INET, SOCK_STREAM, 0);
 
     if (M_socket < 0)
@@ -61,24 +86,52 @@ PythonBridge::connectToAI(const std::string & host, int port, int recv_timeout_m
     // Timeout de lectura: si el servidor de IA tarda o se cuelga, recv()
     // deja de bloquear el ciclo del jugador y devolvemos "" (el jugador
     // sigue con la logica de HELIOS para ese ciclo).
-    M_recv_timeout_ms = recv_timeout_ms;
-    if (M_recv_timeout_ms > 0)
-    {
-        timeval tv{};
-        tv.tv_sec = M_recv_timeout_ms / 1000;
-        tv.tv_usec = (M_recv_timeout_ms % 1000) * 1000;
-        if (setsockopt(M_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
-        {
-            std::cerr << "PythonBridge: no se pudo fijar SO_RCVTIMEO (se usa bloqueante)."
-                      << std::endl;
-        }
-    }
+    aplicarTimeout();
 
     M_recv_buffer.clear();
 
     std::cout << "PythonBridge: conectado con la IA."
               << std::endl;
 
+    return true;
+}
+
+bool
+PythonBridge::reconnect()
+{
+    closeConnection();   // cierra el fd y vacia el buffer de recepcion
+
+    if (M_host.empty())
+    {
+        return false;    // nunca se llamo a connectToAI
+    }
+
+    M_socket = socket(AF_INET, SOCK_STREAM, 0);
+    if (M_socket < 0)
+    {
+        return false;
+    }
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(M_port);
+
+    if (inet_pton(AF_INET, M_host.c_str(), &server_address.sin_addr) <= 0)
+    {
+        closeConnection();
+        return false;
+    }
+
+    if (connect(M_socket,
+                reinterpret_cast<sockaddr *>(&server_address),
+                sizeof(server_address)) < 0)
+    {
+        closeConnection();
+        return false;
+    }
+
+    aplicarTimeout();
+    M_recv_buffer.clear();
     return true;
 }
 
@@ -151,13 +204,21 @@ PythonBridge::receiveDecision()
 
         if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
         {
-            // Timeout: el servidor no respondio a tiempo. No perdemos lo ya
-            // acumulado; el jugador usa HELIOS este ciclo y reintenta luego.
+            // Timeout: el servidor no respondio a tiempo. La respuesta podria
+            // llegar tarde y quedar en el socket; si la leyeramos en la proxima
+            // consulta, cada jugador recibiria la decision de su jugada anterior
+            // (desfase). Por eso cerramos y reconectamos: botamos cualquier
+            // byte pendiente y arrancamos limpios. Avisamos con M_timeout_previo
+            // para que el cliente lo informe al servidor en la consulta siguiente.
+            ++M_timeouts_totales;
+            M_timeout_previo = true;
+            reconnect();
             return "";
         }
 
-        // received == 0 (conexion cerrada) o error real: cerramos.
-        closeConnection();
+        // received == 0 (conexion cerrada) o error real: intentamos reconectar
+        // para no quedar con la IA caida el resto del partido.
+        reconnect();
         return "";
     }
 }

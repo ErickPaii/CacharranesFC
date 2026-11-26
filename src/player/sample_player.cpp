@@ -453,6 +453,20 @@ const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
 
         if ( rl_habilitado )
         {
+            // Resumen de timeouts cada ~60 s (600 ciclos). Lo imprime solo el
+            // jugador 7 para no duplicar la linea por cada jugador con IA.
+            if ( mi_unum == 7 )
+            {
+                static int s_ultimo_resumen = -10000;
+                if ( ciclo - s_ultimo_resumen >= 600 )
+                {
+                    s_ultimo_resumen = ciclo;
+                    std::cerr << "[BRIDGE] ciclo=" << ciclo
+                              << " timeouts_acumulados(j7)=" << M_python_bridge.timeoutsTotales()
+                              << std::endl;
+                }
+            }
+
             nlohmann::json estado_json;
             estado_json["jugador"] = mi_unum;
             estado_json["jugador_x"] = world().self().pos().x;
@@ -481,6 +495,15 @@ const bool RL_TODOS_LOS_DE_CAMPO = false;   // true = los 10 de campo usan la IA
                 rivales_arr.push_back( { {"x", o->pos().x}, {"y", o->pos().y} } );
             }
             estado_json["rivales"] = rivales_arr;
+
+            // Si la consulta anterior de este jugador expiro por timeout,
+            // avisamos al servidor para que descarte la jugada pendiente y no
+            // la cierre con un estado siguiente que no le corresponde.
+            if ( M_python_bridge.timeoutPrevio() )
+            {
+                estado_json["timeout_previo"] = 1;
+                M_python_bridge.limpiarTimeoutPrevio();
+            }
 
             bool rl_actuo = false;
 
