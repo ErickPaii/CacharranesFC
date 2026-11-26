@@ -25,6 +25,16 @@ import sys
 
 from dqn_agent_v3 import DDQNAgent, NOMBRES_ACCIONES
 
+# Con 10 jugadores consultando a la vez en una VM de pocos nucleos, los hilos
+# internos de PyTorch compiten con los procesos de los jugadores. La red es
+# diminuta (64x64, batch 32), asi que el multihilo no ayuda y si anade
+# contencion: lo limitamos a 1 hilo.
+try:
+    import torch
+    torch.set_num_threads(1)
+except Exception as _ex:
+    print(f"[AVISO] no se pudo fijar torch.set_num_threads(1): {_ex!r}")
+
 HOST, PORT = "127.0.0.1", 5000
 MODO_EVALUACION = "--eval" in sys.argv
 
@@ -86,7 +96,8 @@ CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_
                "tiros_sin_gol", "goles_de_tiro", "pingpong", "asistencias",
                "tiros_ang_lt10", "goles_ang_lt10", "tiros_ang_10_25", "goles_ang_10_25",
                "tiros_ang_ge25", "goles_ang_ge25",
-               "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n"]
+               "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n",
+               "reconexiones"]
               + NOMBRES_ACCIONES)
 if not os.path.exists(RUTA_METRICAS):
     with open(RUTA_METRICAS, "w", newline="") as f:
@@ -97,9 +108,14 @@ G = {"pendiente": None, "holds": {}, "secuencia": [], "ultimo_toque": -10 ** 9, 
 VENT = {"acciones": [0] * 5, "recompensas": [], "perdidas": 0, "pases_ok": 0,
         "goles": 0, "goles_contra": 0, "tiros_sin_gol": 0, "goles_de_tiro": 0,
         "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0],
-        "timeouts_descartados": 0}
+        "timeouts_descartados": 0, "reconexiones": 0}
 LAT = {"suma": 0.0, "n": 0, "max": 0.0}   # latencia de decidir() por ventana
 ERR = {"n": 0}
+# contador de conexiones aceptadas: las primeras ~11 son el arranque (un jugador
+# cada una) y se imprimen; las siguientes son reconexiones por timeout y se
+# cuentan en silencio para no ensuciar el log.
+CONEX = {"total": 0}
+JUGADORES_ESPERADOS = 11
 
 
 # ------------------------------------------------------------- geometria
@@ -410,7 +426,14 @@ def registrar_latencia(dt):
 
 
 def manejar_cliente(conn, addr):
-    print(f"Jugador conectado: {addr}")
+    with lock:
+        CONEX["total"] += 1
+        n_conex = CONEX["total"]
+        arranque = n_conex <= JUGADORES_ESPERADOS
+        if not arranque:
+            VENT["reconexiones"] += 1
+    if arranque:
+        print(f"Jugador conectado: {addr}")   # solo durante el arranque
     buf = b""   # TCP es un stream: acumulamos hasta tener una linea ('\n') completa.
     try:
         while True:
@@ -438,7 +461,8 @@ def manejar_cliente(conn, addr):
         print(f"Error con {addr}: {ex}")
     finally:
         conn.close()
-        print(f"Jugador desconectado: {addr}")
+        if arranque:
+            print(f"Jugador desconectado: {addr}")   # silencioso tras el arranque
 
 
 # ---------------------------------------------------- guardado y metricas
@@ -468,7 +492,8 @@ def leer_ventana():
         VENT["tiros_b"] = [0, 0, 0]
         VENT["goles_b"] = [0, 0, 0]
         for k in ("perdidas", "pases_ok", "goles", "goles_contra", "tiros_sin_gol",
-                  "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados"):
+                  "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados",
+                  "reconexiones"):
             VENT[k] = 0
         v["lat_media_ms"] = (LAT["suma"] / LAT["n"] * 1000.0) if LAT["n"] else 0.0
         v["lat_max_ms"] = LAT["max"] * 1000.0
@@ -509,7 +534,7 @@ def bucle_entrenamiento():
                   f"pingpong={w['pingpong']} asist={w['asistencias']} "
                   f"goles={w['goles']}/{w['goles_contra']} (de_tiro={w['goles_de_tiro']}) loss={loss_media:.3f} "
                   f"lat={w['lat_media_ms']:.1f}/{w['lat_max_ms']:.1f}ms(n={w['lat_n']}) "
-                  f"timeouts_desc={w['timeouts_descartados']}")
+                  f"timeouts_desc={w['timeouts_descartados']} reconex={w['reconexiones']}")
             fila = {"t": int(ahora), "buffer": len(agente.buffer), "epsilon": round(agente.epsilon, 4),
                     "pasos": agente.pasos_dados, "rec_media": round(rec_media, 4),
                     "loss_media": round(loss_media, 4), "n_trans": len(rec),
@@ -522,7 +547,8 @@ def bucle_entrenamiento():
                     "tiros_ang_ge25": w["tiros_b"][2], "goles_ang_ge25": w["goles_b"][2],
                     "timeouts_descartados": w["timeouts_descartados"],
                     "lat_media_ms": round(w["lat_media_ms"], 2),
-                    "lat_max_ms": round(w["lat_max_ms"], 2), "lat_n": w["lat_n"]}
+                    "lat_max_ms": round(w["lat_max_ms"], 2), "lat_n": w["lat_n"],
+                    "reconexiones": w["reconexiones"]}
             fila.update(dict(zip(NOMBRES_ACCIONES, w["acciones"])))
             with open(RUTA_METRICAS, "a", newline="") as f:
                 csv.DictWriter(f, fieldnames=CAMPOS_CSV).writerow(fila)
