@@ -85,7 +85,9 @@ CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_
                "perdidas_balon", "pases_ok", "goles", "goles_contra",
                "tiros_sin_gol", "goles_de_tiro", "pingpong", "asistencias",
                "tiros_ang_lt10", "goles_ang_lt10", "tiros_ang_10_25", "goles_ang_10_25",
-               "tiros_ang_ge25", "goles_ang_ge25"] + NOMBRES_ACCIONES)
+               "tiros_ang_ge25", "goles_ang_ge25",
+               "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n"]
+              + NOMBRES_ACCIONES)
 if not os.path.exists(RUTA_METRICAS):
     with open(RUTA_METRICAS, "w", newline="") as f:
         csv.writer(f).writerow(CAMPOS_CSV)
@@ -94,7 +96,9 @@ lock = threading.Lock()
 G = {"pendiente": None, "holds": {}, "secuencia": [], "ultimo_toque": -10 ** 9, "ultimo_pase": None}
 VENT = {"acciones": [0] * 5, "recompensas": [], "perdidas": 0, "pases_ok": 0,
         "goles": 0, "goles_contra": 0, "tiros_sin_gol": 0, "goles_de_tiro": 0,
-        "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0]}
+        "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0],
+        "timeouts_descartados": 0}
+LAT = {"suma": 0.0, "n": 0, "max": 0.0}   # latencia de decidir() por ventana
 ERR = {"n": 0}
 
 
@@ -330,23 +334,43 @@ def cerrar_pendiente(e, vector_nuevo, mascara_nueva):
 
 
 # --------------------------------------------------------------- decision
+def descartar_pendiente_si_timeout(e):
+    """Si el jugador avisa timeout_previo, su consulta anterior se perdio y la
+    respuesta llego tarde (el cliente ya reconecto). La jugada pendiente de ESE
+    jugador no se puede cerrar con este estado, que viene de un ciclo posterior
+    con un salto temporal: la descartamos sin generar transicion ni recompensa.
+    Devuelve True si la descarto (el llamador no debe cerrar la pendiente)."""
+    if not e.get("timeout_previo"):
+        return False
+    with lock:
+        VENT["timeouts_descartados"] += 1
+        p = G["pendiente"]
+        if p is not None and p.get("jugador") == e.get("jugador"):
+            G["pendiente"] = None
+            G["ultimo_pase"] = None   # cualquier cadena de pase queda invalidada
+            return True
+    return False
+
+
 def decidir(e):
     if e.get("observador"):
+        descartado = descartar_pendiente_si_timeout(e)
         with lock:
             registrar_toque(e["jugador"], e.get("ciclo", 0))
-            if G["pendiente"] is not None:
+            if not descartado and G["pendiente"] is not None:
                 cerrar_pendiente(e, None, None)
         return {"accion": "helios"}
 
     if abs(e["jugador_x"]) > 1000 or abs(e["jugador_y"]) > 1000:
         return {"accion": "helios"}
 
+    descartado = descartar_pendiente_si_timeout(e)
     vector = construir_vector_estado(e)
     plan = analizar(e)
 
     with lock:
         registrar_toque(e["jugador"], e.get("ciclo", 0))
-        if G["pendiente"] is not None:
+        if not descartado and G["pendiente"] is not None:
             cerrar_pendiente(e, vector, plan["mascara"])
 
         accion_id = agente.seleccionar_accion(vector, plan["mascara"], entrenando=not MODO_EVALUACION)
@@ -376,21 +400,40 @@ def decidir(e):
 
 
 # ------------------------------------------------------------------- red
+def registrar_latencia(dt):
+    """Acumula la latencia (s) de una consulta para el resumen por ventana."""
+    with lock:
+        LAT["suma"] += dt
+        LAT["n"] += 1
+        if dt > LAT["max"]:
+            LAT["max"] = dt
+
+
 def manejar_cliente(conn, addr):
     print(f"Jugador conectado: {addr}")
+    buf = b""   # TCP es un stream: acumulamos hasta tener una linea ('\n') completa.
     try:
         while True:
             data = conn.recv(16384)
             if not data:
                 break
-            try:
-                respuesta = decidir(json.loads(data.decode("utf-8")))
-            except Exception as ex:
-                ERR["n"] += 1
-                if ERR["n"] <= 5 or ERR["n"] % 500 == 0:
-                    print(f"[ERROR decidir] #{ERR['n']} {addr}: {ex!r}")
-                respuesta = {"accion": "helios"}
-            conn.sendall((json.dumps(respuesta) + "\n").encode("utf-8"))
+            buf += data
+            # Pueden venir varios mensajes pegados o uno partido: procesamos
+            # todas las lineas completas y dejamos el resto para la proxima.
+            while b"\n" in buf:
+                linea, buf = buf.split(b"\n", 1)
+                if not linea.strip():
+                    continue
+                t0 = time.perf_counter()
+                try:
+                    respuesta = decidir(json.loads(linea.decode("utf-8")))
+                except Exception as ex:
+                    ERR["n"] += 1
+                    if ERR["n"] <= 5 or ERR["n"] % 500 == 0:
+                        print(f"[ERROR decidir] #{ERR['n']} {addr}: {ex!r}")
+                    respuesta = {"accion": "helios"}
+                registrar_latencia(time.perf_counter() - t0)
+                conn.sendall((json.dumps(respuesta) + "\n").encode("utf-8"))
     except Exception as ex:
         print(f"Error con {addr}: {ex}")
     finally:
@@ -425,8 +468,12 @@ def leer_ventana():
         VENT["tiros_b"] = [0, 0, 0]
         VENT["goles_b"] = [0, 0, 0]
         for k in ("perdidas", "pases_ok", "goles", "goles_contra", "tiros_sin_gol",
-                  "goles_de_tiro", "pingpong", "asistencias"):
+                  "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados"):
             VENT[k] = 0
+        v["lat_media_ms"] = (LAT["suma"] / LAT["n"] * 1000.0) if LAT["n"] else 0.0
+        v["lat_max_ms"] = LAT["max"] * 1000.0
+        v["lat_n"] = LAT["n"]
+        LAT["suma"], LAT["n"], LAT["max"] = 0.0, 0, 0.0
     return v
 
 
@@ -460,7 +507,9 @@ def bucle_entrenamiento():
                   f"acciones={dict(zip(NOMBRES_ACCIONES, w['acciones']))} rec_media={rec_media:.3f} "
                   f"perdidas={w['perdidas']} tiros_sin_gol={w['tiros_sin_gol']} pases_ok={w['pases_ok']} "
                   f"pingpong={w['pingpong']} asist={w['asistencias']} "
-                  f"goles={w['goles']}/{w['goles_contra']} (de_tiro={w['goles_de_tiro']}) loss={loss_media:.3f}")
+                  f"goles={w['goles']}/{w['goles_contra']} (de_tiro={w['goles_de_tiro']}) loss={loss_media:.3f} "
+                  f"lat={w['lat_media_ms']:.1f}/{w['lat_max_ms']:.1f}ms(n={w['lat_n']}) "
+                  f"timeouts_desc={w['timeouts_descartados']}")
             fila = {"t": int(ahora), "buffer": len(agente.buffer), "epsilon": round(agente.epsilon, 4),
                     "pasos": agente.pasos_dados, "rec_media": round(rec_media, 4),
                     "loss_media": round(loss_media, 4), "n_trans": len(rec),
@@ -470,7 +519,10 @@ def bucle_entrenamiento():
                     "pingpong": w["pingpong"], "asistencias": w["asistencias"],
                     "tiros_ang_lt10": w["tiros_b"][0], "goles_ang_lt10": w["goles_b"][0],
                     "tiros_ang_10_25": w["tiros_b"][1], "goles_ang_10_25": w["goles_b"][1],
-                    "tiros_ang_ge25": w["tiros_b"][2], "goles_ang_ge25": w["goles_b"][2]}
+                    "tiros_ang_ge25": w["tiros_b"][2], "goles_ang_ge25": w["goles_b"][2],
+                    "timeouts_descartados": w["timeouts_descartados"],
+                    "lat_media_ms": round(w["lat_media_ms"], 2),
+                    "lat_max_ms": round(w["lat_max_ms"], 2), "lat_n": w["lat_n"]}
             fila.update(dict(zip(NOMBRES_ACCIONES, w["acciones"])))
             with open(RUTA_METRICAS, "a", newline="") as f:
                 csv.DictWriter(f, fieldnames=CAMPOS_CSV).writerow(fila)
