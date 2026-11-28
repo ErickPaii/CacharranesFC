@@ -252,6 +252,13 @@ const bool RL_TODOS_LOS_DE_CAMPO = true;    // true = los 10 de campo usan la IA
 // campo: x_propio < RL_ZONA_SEGURA_X significa "en mi tercio defensivo".
 // Poner RL_ZONA_SEGURA_X muy negativo (p.ej. -60) desactiva la zona.
 const double RL_ZONA_SEGURA_X = -25.0;
+
+// Repliegue por cansancio: el modelo se entreno con stamina_capacity=-1 (sin
+// cansancio) y conduce casi siempre a potencia maxima, asi que en partidos con
+// cansancio puede vaciarse la stamina. Si la stamina baja de este valor,
+// decide HELIOS, que si administra el esfuerzo. La stamina maxima tipica es
+// 8000. 0.0 = desactivado (comportamiento validado). Probar 2500 a 3000.
+const double RL_STAMINA_MIN = 0.0;
 {
     const int mi_unum = world().self().unum();
     const bool rl_por_rol = ( mi_unum != 1 )
@@ -279,7 +286,9 @@ const double RL_ZONA_SEGURA_X = -25.0;
                                       ? world().ball().pos().x
                                       : -world().ball().pos().x;
         const bool en_zona_segura = ( x_balon_propio < RL_ZONA_SEGURA_X );
-        const bool rl_habilitado = rl_por_rol && ! en_zona_segura;
+        const double mi_stamina = world().self().stamina();
+        const bool sin_fuerzas = ( RL_STAMINA_MIN > 0.0 && mi_stamina < RL_STAMINA_MIN );
+        const bool rl_habilitado = rl_por_rol && ! en_zona_segura && ! sin_fuerzas;
 
         // --- Instrumentacion por jugador (no cambia comportamiento) ---
         // Cada jugador es un proceso aparte, asi que estos 'static' son
@@ -290,7 +299,10 @@ const double RL_ZONA_SEGURA_X = -25.0;
         {
             static long s_consultas_ia = 0;
             static long s_desviadas_zona = 0;
+            static long s_desviadas_cansancio = 0;
+            static double s_stamina_min = 1e9;
             static int  s_ultimo_reporte_j = -10000;
+            if ( mi_stamina < s_stamina_min ) s_stamina_min = mi_stamina;
             if ( rl_habilitado )
             {
                 ++s_consultas_ia;
@@ -299,12 +311,19 @@ const double RL_ZONA_SEGURA_X = -25.0;
             {
                 ++s_desviadas_zona;
             }
+            else if ( rl_por_rol && sin_fuerzas )
+            {
+                ++s_desviadas_cansancio;
+            }
             if ( ciclo - s_ultimo_reporte_j >= 600 )
             {
                 s_ultimo_reporte_j = ciclo;
                 std::cerr << "[IA-JUGADOR] unum=" << mi_unum
                           << " consultas_ia=" << s_consultas_ia
                           << " desviadas_zona_segura=" << s_desviadas_zona
+                          << " desviadas_cansancio=" << s_desviadas_cansancio
+                          << " stamina=" << static_cast< int >( mi_stamina )
+                          << " stamina_min=" << static_cast< int >( s_stamina_min )
                           << std::endl;
             }
         }
@@ -337,6 +356,9 @@ const double RL_ZONA_SEGURA_X = -25.0;
             estado_json["ciclo"] = ciclo;
             estado_json["nuestro_marcador"] = nuestro_marcador;
             estado_json["marcador_rival"] = marcador_rival;
+            // Solo metrica: el servidor la registra pero NO entra al vector de
+            // estado (son 29 valores; cambiarlo invalidaria el modelo).
+            estado_json["stamina"] = mi_stamina;
 
             nlohmann::json companeros_arr = nlohmann::json::array();
             for ( const auto & t : world().teammates() )

@@ -53,13 +53,28 @@ VENTANA_CICLOS = 25              # si nadie de los nuestros toca el balon en est
 RADIO_PRESION = 5.0
 DIST_MAX_TIRO = 30.0
 DIST_TIRO_CERCA = 20.0
-HOLGURA_MIN = 2.5
+# --- Ajustes de comportamiento por reglas (NO tocan el modelo entrenado) ---
+# Se fijan por variable de entorno para poder probarlos sin editar el codigo.
+#
+# HOLGURA_MIN: distancia minima (m) del rival mas cercano a la linea del pase
+#   para considerarlo disponible. Mas alto = solo pasa cuando esta mas limpio
+#   (pases mas seguros, menos perdidas, pero menos opciones de pase).
+HOLGURA_MIN = float(os.environ.get("HOLGURA_MIN", "2.5"))
+#
+# CONDUCCION_HISTERESIS: bonus al rumbo de conduccion elegido en el ciclo
+#   anterior, para que el jugador no "baile" cambiando de direccion cada ciclo.
+#   0.0 = desactivado (comportamiento validado). Probar 1.5 a 3.0.
+CONDUCCION_HISTERESIS = float(os.environ.get("CONDUCCION_HISTERESIS", "0.0"))
+
 PASE_MIN, PASE_MAX = 4.0, 30.0
 R_GOL = 20.0
 R_TIRO_CERCA = -0.5              # tiro sin gol a menos de 20 m
 R_TIRO_LEJOS = -1.5              # tiro sin gol desde mas lejos
 R_PERDIDA = -3.0
-R_PINGPONG = 1.0                 # castigo al pase que completa A-B-A
+# Castigo al pase que completa A-B-A. Puesto a 0: el ping-pong deja de
+# penalizarse (esos pases pueden ser necesarios para no perder el balon) y
+# solo se cuenta como metrica. Configurable por si se quiere reactivar.
+R_PINGPONG = float(os.environ.get("R_PINGPONG", "0.0"))
 R_ASISTENCIA = 0.0               # sin premio: la asistencia solo se cuenta como metrica
 ASIST_CICLOS = 60                # maximo entre el pase completado y la jugada del gol
 
@@ -97,7 +112,9 @@ CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_
                "tiros_ang_lt10", "goles_ang_lt10", "tiros_ang_10_25", "goles_ang_10_25",
                "tiros_ang_ge25", "goles_ang_ge25",
                "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n",
-               "reconexiones"]
+               "reconexiones", "pases_intentados", "pct_pases_ok",
+               "perd_conducir", "perd_pase", "perd_proteger",
+               "stamina_media", "stamina_min", "pct_cambio_rumbo"]
               + NOMBRES_ACCIONES)
 if not os.path.exists(RUTA_METRICAS):
     with open(RUTA_METRICAS, "w", newline="") as f:
@@ -108,7 +125,9 @@ G = {"pendiente": None, "holds": {}, "secuencia": [], "ultimo_toque": -10 ** 9, 
 VENT = {"acciones": [0] * 5, "recompensas": [], "perdidas": 0, "pases_ok": 0,
         "goles": 0, "goles_contra": 0, "tiros_sin_gol": 0, "goles_de_tiro": 0,
         "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0],
-        "timeouts_descartados": 0, "reconexiones": 0}
+        "timeouts_descartados": 0, "reconexiones": 0,
+        "pases_intentados": 0, "perd_conducir": 0, "perd_pase": 0, "perd_proteger": 0,
+        "stamina_suma": 0.0, "stamina_n": 0, "stamina_min": None}
 LAT = {"suma": 0.0, "n": 0, "max": 0.0}   # latencia de decidir() por ventana
 ERR = {"n": 0}
 # contador de conexiones aceptadas: las primeras ~11 son el arranque (un jugador
@@ -188,19 +207,39 @@ def objetivo_pase(t):
     return (c["x"], c["y"], velocidad)
 
 
+# Rumbo de conduccion elegido la vez anterior, por jugador. Cada jugador tiene
+# su propio hilo/conexion, asi que cada clave la escribe un solo hilo.
+ULTIMO_GIRO = {}
+CAMBIOS_RUMBO = {"n": 0, "total": 0}   # metrica: cuantas veces cambia de rumbo
+
+
 def objetivo_conduccion(e):
     x, y = e["jugador_x"], e["jugador_y"]
     rivales = e.get("rivales", [])
+    jugador = e.get("jugador")
     base = math.atan2(GOAL_Y - y, GOAL_X - x)
-    mejor, mejor_puntaje = (x, y), -1e9
+    giro_previo = ULTIMO_GIRO.get(jugador)
+
+    mejor, mejor_puntaje, mejor_giro = (x, y), -1e9, None
     for giro in (-50, -25, 0, 25, 50):
         ang = base + math.radians(giro)
         tx = max(-50.0, min(50.0, x + 7.0 * math.cos(ang)))
         ty = max(-32.0, min(32.0, y + 7.0 * math.sin(ang)))
         libre = min((dist(tx, ty, r["x"], r["y"]) for r in rivales), default=20.0)
         puntaje = min(libre, 12.0) - 0.03 * abs(giro)
+        # Histeresis: premiamos mantener el rumbo anterior para que la
+        # conduccion sea decidida en vez de oscilar entre dos angulos
+        # parecidos. Con CONDUCCION_HISTERESIS=0 no cambia nada.
+        if giro_previo is not None and giro == giro_previo:
+            puntaje += CONDUCCION_HISTERESIS
         if puntaje > mejor_puntaje:
-            mejor, mejor_puntaje = (tx, ty), puntaje
+            mejor, mejor_puntaje, mejor_giro = (tx, ty), puntaje, giro
+
+    if mejor_giro is not None:
+        CAMBIOS_RUMBO["total"] += 1
+        if giro_previo is not None and mejor_giro != giro_previo:
+            CAMBIOS_RUMBO["n"] += 1
+        ULTIMO_GIRO[jugador] = mejor_giro
     return mejor
 
 
@@ -298,7 +337,11 @@ def cerrar_pendiente(e, vector_nuevo, mascara_nueva):
 
     if nuestro > p["nuestro"]:
         r, terminado = R_GOL, True
-        VENT["goles"] += 1
+        # Contamos por DIFERENCIA de marcador, no +1: si entraron varios goles
+        # entre dos consultas de este jugador, antes se perdian del conteo (por
+        # eso el CSV marcaba menos goles que el marcador real del servidor).
+        # La recompensa sigue siendo R_GOL: premia esta jugada, no el acumulado.
+        VENT["goles"] += (nuestro - p["nuestro"])
         if nombre == "tirar":
             VENT["goles_de_tiro"] += 1
             registrar_tiro(p, True)
@@ -310,7 +353,7 @@ def cerrar_pendiente(e, vector_nuevo, mascara_nueva):
         G["ultimo_pase"] = None
     elif rival > p["rival"]:
         r, terminado = -R_GOL, True
-        VENT["goles_contra"] += 1
+        VENT["goles_contra"] += (rival - p["rival"])   # por diferencia, ver arriba
         G["ultimo_pase"] = None
     elif transcurridos > VENTANA_CICLOS:
         terminado = True
@@ -322,6 +365,13 @@ def cerrar_pendiente(e, vector_nuevo, mascara_nueva):
         else:
             r = R_PERDIDA
             VENT["perdidas"] += 1
+            # Desglose: saber si el balon se pierde conduciendo o pasando.
+            if nombre == "conducir":
+                VENT["perd_conducir"] += 1
+            elif nombre.startswith("pase"):
+                VENT["perd_pase"] += 1
+            elif nombre == "proteger":
+                VENT["perd_proteger"] += 1
         G["ultimo_pase"] = None
     else:
         progreso = max(-5.0, min(5.0, p["dist_balon_arco"] - dist_balon_a_arco(e["pelota_x"], e["pelota_y"])))
@@ -394,6 +444,17 @@ def decidir(e):
             return {"accion": "helios"}
         nombre = NOMBRES_ACCIONES[accion_id]
         VENT["acciones"][accion_id] += 1
+        if nombre.startswith("pase"):
+            VENT["pases_intentados"] += 1   # para % de pases completados
+        # Stamina: solo metrica. NO entra al vector de estado (son 29 valores y
+        # cambiarlo invalidaria el modelo entrenado). Sirve para ver si el
+        # equipo se agota en partidos con cansancio activado.
+        st = e.get("stamina")
+        if st is not None:
+            VENT["stamina_suma"] += float(st)
+            VENT["stamina_n"] += 1
+            if VENT["stamina_min"] is None or st < VENT["stamina_min"]:
+                VENT["stamina_min"] = float(st)
 
         j = e["jugador"]
         holds = G["holds"].get(j, 0) + 1 if nombre == "proteger" else 0
@@ -493,12 +554,20 @@ def leer_ventana():
         VENT["goles_b"] = [0, 0, 0]
         for k in ("perdidas", "pases_ok", "goles", "goles_contra", "tiros_sin_gol",
                   "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados",
-                  "reconexiones"):
+                  "reconexiones", "pases_intentados", "perd_conducir", "perd_pase",
+                  "perd_proteger", "stamina_n"):
             VENT[k] = 0
+        VENT["stamina_suma"] = 0.0
+        VENT["stamina_min"] = None
         v["lat_media_ms"] = (LAT["suma"] / LAT["n"] * 1000.0) if LAT["n"] else 0.0
         v["lat_max_ms"] = LAT["max"] * 1000.0
         v["lat_n"] = LAT["n"]
         LAT["suma"], LAT["n"], LAT["max"] = 0.0, 0, 0.0
+        # derivados utiles
+        v["stamina_media"] = (v["stamina_suma"] / v["stamina_n"]) if v["stamina_n"] else 0.0
+        v["pct_pases_ok"] = (100.0 * v["pases_ok"] / v["pases_intentados"]) if v["pases_intentados"] else 0.0
+        v["pct_cambio_rumbo"] = (100.0 * CAMBIOS_RUMBO["n"] / CAMBIOS_RUMBO["total"]) if CAMBIOS_RUMBO["total"] else 0.0
+        CAMBIOS_RUMBO["n"], CAMBIOS_RUMBO["total"] = 0, 0
     return v
 
 
@@ -534,7 +603,11 @@ def bucle_entrenamiento():
                   f"pingpong={w['pingpong']} asist={w['asistencias']} "
                   f"goles={w['goles']}/{w['goles_contra']} (de_tiro={w['goles_de_tiro']}) loss={loss_media:.3f} "
                   f"lat={w['lat_media_ms']:.1f}/{w['lat_max_ms']:.1f}ms(n={w['lat_n']}) "
-                  f"timeouts_desc={w['timeouts_descartados']} reconex={w['reconexiones']}")
+                  f"timeouts_desc={w['timeouts_descartados']} reconex={w['reconexiones']} "
+                  f"pases_ok={w['pases_ok']}/{w['pases_intentados']}({w['pct_pases_ok']:.0f}%) "
+                  f"perd(cond/pase/prot)={w['perd_conducir']}/{w['perd_pase']}/{w['perd_proteger']} "
+                  f"stamina={w['stamina_media']:.0f}(min {w['stamina_min'] if w['stamina_min'] is not None else '-'}) "
+                  f"cambio_rumbo={w['pct_cambio_rumbo']:.0f}%")
             fila = {"t": int(ahora), "buffer": len(agente.buffer), "epsilon": round(agente.epsilon, 4),
                     "pasos": agente.pasos_dados, "rec_media": round(rec_media, 4),
                     "loss_media": round(loss_media, 4), "n_trans": len(rec),
@@ -548,7 +621,14 @@ def bucle_entrenamiento():
                     "timeouts_descartados": w["timeouts_descartados"],
                     "lat_media_ms": round(w["lat_media_ms"], 2),
                     "lat_max_ms": round(w["lat_max_ms"], 2), "lat_n": w["lat_n"],
-                    "reconexiones": w["reconexiones"]}
+                    "reconexiones": w["reconexiones"],
+                    "pases_intentados": w["pases_intentados"],
+                    "pct_pases_ok": round(w["pct_pases_ok"], 1),
+                    "perd_conducir": w["perd_conducir"], "perd_pase": w["perd_pase"],
+                    "perd_proteger": w["perd_proteger"],
+                    "stamina_media": round(w["stamina_media"], 1),
+                    "stamina_min": round(w["stamina_min"], 1) if w["stamina_min"] is not None else "",
+                    "pct_cambio_rumbo": round(w["pct_cambio_rumbo"], 1)}
             fila.update(dict(zip(NOMBRES_ACCIONES, w["acciones"])))
             with open(RUTA_METRICAS, "a", newline="") as f:
                 csv.DictWriter(f, fieldnames=CAMPOS_CSV).writerow(fila)
