@@ -17,15 +17,24 @@ if len(sys.argv) < 2:
 ruta = sys.argv[1]
 n_bloques = int(sys.argv[2]) if len(sys.argv) > 2 else 4
 
+def _num(v):
+    try:
+        return float(v)
+    except (ValueError, TypeError):
+        return None
+
+
 filas = []
 with open(ruta) as f:
     for fila in csv.DictReader(f):
-        try:
-            x = {k: float(v) for k, v in fila.items()}
-        except (ValueError, TypeError):
+        # Campo por campo: un campo vacio (p.ej. stamina_min sin datos) ya no
+        # descarta la fila entera, como pasaba antes.
+        x = {k: _num(v) for k, v in fila.items() if k is not None}
+        if x.get("t") is None or not x.get("n_trans"):
             continue
-        if x.get("n_trans", 0) > 0:
-            filas.append(x)
+        x = {k: (0.0 if v is None else v) for k, v in x.items()}
+        x["_stamina_min_ok"] = _num(fila.get("stamina_min")) is not None
+        filas.append(x)
 
 if not filas:
     print("Sin datos todavia.")
@@ -73,3 +82,23 @@ for i in range(n_bloques):
           f"   ping-pong: {int(g(sel, 'pingpong'))}   asistencias: {int(g(sel, 'asistencias'))}")
     print(f"  recompensa media: {rec:.3f}")
     print("  acciones: " + "  ".join(f"{a}={100 * g(sel, a) / tot_acc:.0f}%" for a in ACC))
+
+    # --- metricas nuevas (solo si el CSV las trae) ---
+    if "pases_intentados" in sel[0]:
+        intent = g(sel, "pases_intentados")
+        ok = g(sel, "pases_ok")
+        pct = f"{100 * ok / intent:.0f}%" if intent else "-"
+        print(f"  pases: {int(ok)} completados de {int(intent)} intentados ({pct})")
+        print(f"  balones perdidos por accion: conducir {int(g(sel, 'perd_conducir'))}  "
+              f"pase {int(g(sel, 'perd_pase'))}  proteger {int(g(sel, 'perd_proteger'))}")
+    if "remates_forzados" in sel[0]:
+        print(f"  remates forzados por la zona de remate: {int(g(sel, 'remates_forzados'))}")
+    if "stamina_media" in sel[0]:
+        con_dato = [x for x in sel if x.get("_stamina_min_ok")]
+        if con_dato:
+            st_min = min(x["stamina_min"] for x in con_dato)
+            st_med = sum(x["stamina_media"] for x in con_dato) / len(con_dato)
+            print(f"  stamina del que decide: media {st_med:.0f}   minima {st_min:.0f}")
+    if "lat_max_ms" in sel[0]:
+        print(f"  latencia maxima: {max(x.get('lat_max_ms', 0.0) for x in sel):.1f} ms   "
+              f"reconexiones: {int(g(sel, 'reconexiones'))}")

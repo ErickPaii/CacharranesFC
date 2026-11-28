@@ -75,8 +75,21 @@ CONDUCCION_HISTERESIS = float(os.environ.get("CONDUCCION_HISTERESIS", "0.0"))
 # 1 = activado, 0 = desactivado (default, comportamiento validado).
 ZONA_REMATE = os.environ.get("ZONA_REMATE", "0") == "1"
 REMATE_DIST = float(os.environ.get("REMATE_DIST", "16.5"))     # ~borde del area grande
-REMATE_ANGULO = float(os.environ.get("REMATE_ANGULO", "18.0")) # arco visible (grados)
+# 25 grados por los datos: con 10-25 grados de arco visible se convirtieron 21
+# de 183 tiros (11%); con 25 o mas, 476 de 1445 (33%).
+REMATE_ANGULO = float(os.environ.get("REMATE_ANGULO", "25.0")) # arco visible (grados)
 REMATE_PRESION = float(os.environ.get("REMATE_PRESION", "2.5"))# rival mas cercano al balon
+#
+# --- Entrenamiento ---
+# SHAPING_DIST_MIN: radio (m) alrededor del arco dentro del cual acercarse mas
+#   ya no da recompensa. 0 = comportamiento anterior. Para entrenar: 16.5.
+SHAPING_DIST_MIN = float(os.environ.get("SHAPING_DIST_MIN", "0.0"))
+# LR: tasa de aprendizaje. 1e-3 es la de siempre; para ajustar un modelo que ya
+#   juega bien conviene mas baja (p.ej. 3e-4) para que no se desvie rapido.
+LR = float(os.environ.get("LR", "1e-3"))
+# BUFFER_MIN_ENTRENAR: no entrenar hasta tener estas transiciones. Con un buffer
+#   recien vaciado evita aprender de un puñado de jugadas. 32 = como antes.
+BUFFER_MIN_ENTRENAR = int(os.environ.get("BUFFER_MIN_ENTRENAR", "32"))
 
 PASE_MIN, PASE_MAX = 4.0, 30.0
 R_GOL = 20.0
@@ -91,10 +104,19 @@ R_ASISTENCIA = 0.0               # sin premio: la asistencia solo se cuenta como
 ASIST_CICLOS = 60                # maximo entre el pase completado y la jugada del gol
 
 # ---------------------------------------------------------------- agente
-agente = DDQNAgent()
+agente = DDQNAgent(lr=LR)
 
 origen = None
-if os.path.exists(RUTA_MODELO):
+# En --eval se puede elegir el modelo con MODELO=archivo.pt sin copiar nada,
+# porque en eval nunca se guarda. En entrenamiento se ignora: siempre se carga y
+# se guarda modelo_ddqn_v3.pt, para no sobrescribir por error otro archivo.
+MODELO_EVAL = os.environ.get("MODELO", "")
+if MODO_EVALUACION and MODELO_EVAL:
+    if not os.path.exists(MODELO_EVAL):
+        print(f"ERROR: no existe el modelo {MODELO_EVAL}")
+        sys.exit(1)
+    origen = MODELO_EVAL
+elif os.path.exists(RUTA_MODELO):
     origen = RUTA_MODELO
 elif os.path.exists(RUTA_MODELO_PREVIO):
     origen = RUTA_MODELO_PREVIO
@@ -117,6 +139,12 @@ if not MODO_EVALUACION and os.path.exists(RUTA_BUFFER):
 
 if MODO_EVALUACION:
     print("*** MODO EVALUACION: sin exploracion, sin entrenamiento, sin guardar ***")
+
+print(f"[CONFIG] modo={'eval' if MODO_EVALUACION else 'entrenamiento'} "
+      f"ZONA_REMATE={int(ZONA_REMATE)} REMATE_DIST={REMATE_DIST} REMATE_ANGULO={REMATE_ANGULO} "
+      f"HOLGURA_MIN={HOLGURA_MIN} CONDUCCION_HISTERESIS={CONDUCCION_HISTERESIS} "
+      f"R_PINGPONG={R_PINGPONG} SHAPING_DIST_MIN={SHAPING_DIST_MIN} LR={LR} "
+      f"BUFFER_MIN_ENTRENAR={BUFFER_MIN_ENTRENAR}")
 
 CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_trans",
                "perdidas_balon", "pases_ok", "goles", "goles_contra",
@@ -398,7 +426,14 @@ def cerrar_pendiente(e, vector_nuevo, mascara_nueva):
                 VENT["perd_proteger"] += 1
         G["ultimo_pase"] = None
     else:
-        progreso = max(-5.0, min(5.0, p["dist_balon_arco"] - dist_balon_a_arco(e["pelota_x"], e["pelota_y"])))
+        # Recompensa por avanzar hacia el arco. Con SHAPING_DIST_MIN > 0, la
+        # distancia se cuenta solo hasta ese radio: dentro de el, acercarse mas
+        # no suma. Sin ese tope, cada metro hacia el portero pagaba +0.2 y tirar
+        # cortaba esa ganancia, asi que a la red le convenia conducir hasta
+        # pegarse al portero (con angulo cerrado) antes de tirar.
+        d_antes = max(p["dist_balon_arco"], SHAPING_DIST_MIN)
+        d_ahora = max(dist_balon_a_arco(e["pelota_x"], e["pelota_y"]), SHAPING_DIST_MIN)
+        progreso = max(-5.0, min(5.0, d_antes - d_ahora))
         r = 0.2 * progreso - 0.01
         if nombre.startswith("pase") and e["jugador"] != p["jugador"]:
             VENT["pases_ok"] += 1            # metrica
@@ -610,6 +645,8 @@ def bucle_entrenamiento():
 
     while True:
         total = agente.total_guardadas
+        if not MODO_EVALUACION and total > ultimo_total and len(agente.buffer) < BUFFER_MIN_ENTRENAR:
+            ultimo_total = total   # aun calentando el buffer: no entrenar todavia
         if not MODO_EVALUACION and total > ultimo_total:
             for _ in range(min(total - ultimo_total, 5)):
                 try:
@@ -689,6 +726,17 @@ def bucle_entrenamiento():
 INTERVALO_REPORTE = float(os.environ.get("INTERVALO_REPORTE", "30"))   # solo se cambia para pruebas
 
 threading.Thread(target=bucle_entrenamiento, daemon=True).start()
+
+# SIGTERM (p.ej. desde sesion.sh) se trata igual que Ctrl+C: sale del bucle y
+# guarda modelo y buffer antes de cerrar.
+import signal
+
+
+def _salir_por_senal(signum, frame):
+    raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGTERM, _salir_por_senal)
 
 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

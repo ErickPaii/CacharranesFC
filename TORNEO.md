@@ -62,52 +62,62 @@ HOST=192.168.1.50 ./lanzar_torneo.sh
 Para detener: **Ctrl+C** (el script mata lo que levantó).
 Log de la IA en vivo: `tail -f /tmp/cacharranes_ia.log`
 
-### Prueba local completa
+### Prueba local completa (un solo comando)
 
-En otra terminal, antes de lanzar el equipo:
+`sesion.sh` levanta rcssserver, el trainer, la IA, el equipo y los rivales:
 
 ```bash
-rcssserver
+RIVALES=7  ./sesion.sh entrenar   # la IA entrena (guarda modelo, buffer y snapshots)
+RIVALES=11 ./sesion.sh evaluar    # juega en --eval con modelo_torneo.pt
+RIVALES=11 ./sesion.sh partido    # --eval con reglas por defecto (dos tiempos, cansancio)
+RIVALES=11 ./sesion.sh control    # sin IA: el equipo juega como HELIOS puro
+MODELO=snapshots_v3/xxx.pt RIVALES=11 ./sesion.sh evaluar   # evaluar otro modelo
 ```
 
-Y para tener un rival de prueba, en una tercera terminal, HELIOS Base.
+Los rivales se fijan con `-n`, sin editar `start_reducido.sh`. Logs en
+`logs/<fecha>_<modo>/`. Ctrl+C detiene todo (en `entrenar`, la IA guarda antes).
 
 ## 3. Verificación rápida (smoke test, 2 minutos)
 
 Después de instalar, confirma estas cuatro cosas:
 
-1. `./lanzar_torneo.sh` imprime `Modelo cargado de modelo_ddqn_v3.pt`.
+1. `./lanzar_torneo.sh` imprime `Modelo cargado de modelo_torneo.pt` y la línea `[CONFIG]`.
 2. En `/tmp/cacharranes_ia.log` salen **11** líneas `Jugador conectado`.
 3. En el monitor, el equipo aparece como **CacharranesFC** (no `HELIOS_base`).
 4. No hay líneas `[ERROR` en el log.
 
-## 4. Ajustes de comportamiento (sin reentrenar)
+## 4. Ajustes de comportamiento (sin reentrenar ni recompilar)
 
-Son reglas, no afectan al modelo. Se fijan por variable de entorno:
+Son reglas, no cambian el modelo. Se fijan por variable de entorno. La columna
+"torneo" es lo que usan `lanzar_torneo.sh` y `sesion.sh` por defecto.
 
-| Variable | Default | Qué hace |
-|---|---|---|
-| `HOLGURA_MIN` | 2.5 | Metros mínimos de despeje para considerar un pase. Más alto = pases más seguros, menos opciones |
-| `CONDUCCION_HISTERESIS` | 0.0 | Bonus a mantener el rumbo al conducir. Evita que "baile" cambiando de dirección. Probar 1.5–3.0 |
-| `R_PINGPONG` | 0.0 | Castigo al pase A→B→A. Desactivado: esos pases pueden ser necesarios |
-| `ZONA_REMATE` | 0 | `1` = fuerza el tiro en ocasión clara de gol (cerca del arco, ángulo abierto, sin rival encima), sin preguntar a la red. Corrige que el modelo dude frente al arco |
-| `REMATE_DIST` | 16.5 | Distancia máx. al arco (m) para la zona de remate. ~borde del área |
-| `REMATE_ANGULO` | 18.0 | Ángulo mínimo del arco visible (grados) para rematar |
-| `REMATE_PRESION` | 2.5 | Si hay un rival a menos de esto (m) del balón, no fuerza el remate |
+| Variable | Código | Torneo | Qué hace |
+|---|---|---|---|
+| `ZONA_REMATE` | 0 | 1 | Fuerza el tiro en ocasión clara (cerca del arco, ángulo abierto, sin rival encima) |
+| `REMATE_DIST` | 16.5 | 16.5 | Distancia máx. al arco (m) para la zona de remate |
+| `REMATE_ANGULO` | 25 | 25 | Ángulo mínimo de arco visible. Con 10–25° se convirtió el 11% de los tiros (21/183); con ≥25°, el 33% (476/1445) |
+| `REMATE_PRESION` | 2.5 | 2.5 | Si hay un rival a menos de esto (m) del balón, no fuerza el remate |
+| `RL_TIRO_HELIOS` (C++) | 1 | 1 | El tiro usa `Bhv_StrictCheckShoot` (busca el hueco). Antes `Body_ForceShoot` apuntaba siempre al centro del arco |
+| `RL_DASH_HELIOS` (C++) | 0 | 1 | Conduce con la potencia que administra HELIOS según la stamina |
+| `RL_STAMINA_MIN` (C++) | 0 | 0 | Si la stamina baja de este valor, decide HELIOS. 0 = apagado |
+| `HOLGURA_MIN` | 2.5 | 2.5 | Metros de despeje mínimos para considerar un pase |
+| `CONDUCCION_HISTERESIS` | 0 | 0 | Bonus a mantener el rumbo al conducir. Probar 1.5–3.0 |
+| `R_PINGPONG` | 0 | 0 | Castigo al pase A→B→A. Desactivado |
 
-Ejemplo (pases más seguros y conducción más decidida):
+Solo para entrenar (`sesion.sh entrenar` los fija):
 
-```bash
-HOLGURA_MIN=4.5 CONDUCCION_HISTERESIS=2.0 ./lanzar_torneo.sh
-```
+| Variable | Código | Entrenar | Qué hace |
+|---|---|---|---|
+| `SHAPING_DIST_MIN` | 0 | 16.5 | Dentro de este radio, acercarse más al arco ya no da recompensa |
+| `LR` | 1e-3 | 3e-4 | Tasa de aprendizaje (más baja = el modelo cambia más despacio) |
+| `BUFFER_MIN_ENTRENAR` | 32 | 2000 | No entrena hasta tener estas transiciones |
 
-En `src/player/sample_player.cpp` hay dos constantes más (requieren recompilar):
+Constantes en `src/player/sample_player.cpp` (requieren recompilar):
 
 | Constante | Default | Qué hace |
 |---|---|---|
 | `RL_TODOS_LOS_DE_CAMPO` | `true` | `true` = los 10 de campo usan IA. `false` = solo 7–11 |
 | `RL_ZONA_SEGURA_X` | -25.0 | Con el balón en el tercio propio decide HELIOS. -60 lo desactiva |
-| `RL_STAMINA_MIN` | 0.0 | Si la stamina baja de este valor, decide HELIOS. 0 = apagado. Probar 2500–3000 |
 
 ## 5. Limitaciones conocidas (honestas)
 
@@ -123,6 +133,12 @@ En `src/player/sample_player.cpp` hay dos constantes más (requieren recompilar)
   compite bien contra 5 rivales (16.4% de goles, 46.6% de pérdidas).
 - **El ping-pong (pases A→B→A) no se penaliza.** Era ~22% de los pases
   completados.
+- **Hasta el 28 nov, la zona segura funcionaba al revés jugando del lado
+  derecho.** El código invertía la x del balón, pero librcsc ya la normaliza.
+  Corregido. Todas las pruebas anteriores fueron del lado izquierdo.
+- **Hasta el 28 nov, el tiro de la IA apuntaba al centro del arco**
+  (`Body_ForceShoot`). Corregido con `RL_TIRO_HELIOS`. Los porcentajes de
+  conversión medidos antes de esa fecha son con el tiro viejo.
 - **Los goles del CSV eran aproximados** en versiones anteriores (sumaban +1 por
   cambio de marcador, perdiendo los goles en racha). Corregido: ahora se cuentan
   por diferencia de marcador.

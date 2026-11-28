@@ -3,17 +3,19 @@
 #
 # Levanta el servidor de IA en modo evaluacion (--eval: no explora, no entrena,
 # no guarda) y despues los 11 jugadores. NO levanta rcssserver: en un torneo lo
-# levanta el organizador. Si quieres probar en local, arranca rcssserver aparte.
+# levanta el organizador. Para probar en local usa ./sesion.sh partido.
 #
 # Uso:
-#     ./lanzar_torneo.sh                 juega con el modelo de torneo
-#     HOST=192.168.1.50 ./lanzar_torneo.sh   servidor rcss en otra maquina
+#     ./lanzar_torneo.sh                     juega con modelo_torneo.pt
+#     HOST=192.168.1.50 ./lanzar_torneo.sh   rcssserver en otra maquina
+#     MODELO=otro.pt ./lanzar_torneo.sh      otro modelo
 #
-# Variables opcionales (todas tienen valor por defecto):
-#     HOST                  donde corre rcssserver (default localhost)
-#     MODELO                modelo a usar (default modelo_torneo.pt)
-#     HOLGURA_MIN           holgura minima para pasar, en metros (default 2.5)
-#     CONDUCCION_HISTERESIS bonus a mantener el rumbo (default 0 = apagado)
+# Configuracion de torneo por defecto (cada una se puede cambiar por entorno):
+#     ZONA_REMATE=1      tira en ocasiones claras sin preguntar a la red
+#     RL_TIRO_HELIOS=1   el tiro apunta donde no esta el portero
+#     RL_DASH_HELIOS=1   conduce administrando la stamina (partidos con cansancio)
+#     HOLGURA_MIN=2.5    despeje minimo para pasar (m)
+#     CONDUCCION_HISTERESIS=0.0
 #
 # Para detenerlo: Ctrl+C (este script mata todo lo que levanto).
 
@@ -23,11 +25,14 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "${DIR}"
 
 HOST="${HOST:-localhost}"
-MODELO="${MODELO:-modelo_torneo.pt}"
+export MODELO="${MODELO:-modelo_torneo.pt}"
+export ZONA_REMATE="${ZONA_REMATE:-1}"
+export RL_TIRO_HELIOS="${RL_TIRO_HELIOS:-1}"
+export RL_DASH_HELIOS="${RL_DASH_HELIOS:-1}"
 export HOLGURA_MIN="${HOLGURA_MIN:-2.5}"
 export CONDUCCION_HISTERESIS="${CONDUCCION_HISTERESIS:-0.0}"
+EQUIPO="${EQUIPO:-CacharranesFC}"
 
-MODELO_ACTIVO="modelo_ddqn_v3.pt"
 LOG_IA="/tmp/cacharranes_ia.log"
 
 echo "=== Cacharranes FC: arranque de torneo ==="
@@ -39,21 +44,10 @@ if [ ! -f "${MODELO}" ]; then
     exit 1
 fi
 
-if [ ! -x "src/sample_player" ] && [ ! -f "src/sample_player" ]; then
+if [ ! -f "src/sample_player" ]; then
     echo "ERROR: no encuentro src/sample_player. Compila primero:  make -j\$(nproc)"
     exit 1
 fi
-
-# El servidor de IA siempre carga modelo_ddqn_v3.pt, asi que copiamos el de
-# torneo encima. En --eval nunca se sobrescribe, asi que el original no corre
-# riesgo, pero guardamos una copia de seguridad por si acaso.
-if [ -f "${MODELO_ACTIVO}" ] && ! cmp -s "${MODELO}" "${MODELO_ACTIVO}"; then
-    cp "${MODELO_ACTIVO}" "${MODELO_ACTIVO}.antes_torneo"
-    echo "Respaldo del modelo que estaba activo -> ${MODELO_ACTIVO}.antes_torneo"
-fi
-cp "${MODELO}" "${MODELO_ACTIVO}"
-echo "Modelo de torneo cargado:  ${MODELO}"
-echo "Ajustes:  HOLGURA_MIN=${HOLGURA_MIN}  CONDUCCION_HISTERESIS=${CONDUCCION_HISTERESIS}"
 
 # --- limpieza al salir ---
 limpiar() {
@@ -66,14 +60,14 @@ limpiar() {
 }
 trap limpiar EXIT INT TERM
 
-# --- 1) servidor de IA, en evaluacion ---
+# --- 1) servidor de IA, en evaluacion (carga MODELO sin copiar nada) ---
 PY="python3"
 if [ -x ".venv/bin/python3" ]; then
     PY=".venv/bin/python3"
     echo "Usando el entorno virtual .venv"
 fi
 
-echo "Arrancando la IA (modo --eval)..."
+echo "Arrancando la IA (modo --eval) con ${MODELO}..."
 ${PY} -u python_ai/ai_server_v31.py --eval > "${LOG_IA}" 2>&1 &
 
 # esperar a que escuche en el puerto 5000 (hasta 20 s)
@@ -91,13 +85,12 @@ if ! grep -q "esperando conexiones" "${LOG_IA}" 2>/dev/null; then
 fi
 echo "IA lista. Log en ${LOG_IA}"
 grep -m1 "Modelo cargado" "${LOG_IA}" || true
+grep -m1 "\[CONFIG\]" "${LOG_IA}" || true
+echo "C++: RL_TIRO_HELIOS=${RL_TIRO_HELIOS} RL_DASH_HELIOS=${RL_DASH_HELIOS}"
 
-# --- 2) los 11 jugadores ---
-EQUIPO="${EQUIPO:-CacharranesFC}"
+# --- 2) los 11 jugadores (heredan RL_TIRO_HELIOS y RL_DASH_HELIOS) ---
 echo "Arrancando los 11 jugadores como '${EQUIPO}' (servidor rcss en ${HOST})..."
-cd src
-./start.sh -h "${HOST}" -t "${EQUIPO}" &
-cd ..
+( cd src && ./start.sh -h "${HOST}" -t "${EQUIPO}" ) &
 
 echo ""
 echo "=== Cacharranes FC en el campo. Ctrl+C para detener. ==="

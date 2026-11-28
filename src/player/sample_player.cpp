@@ -88,11 +88,36 @@
 #include <rcsc/param/cmd_line_parser.h>
 
 #include <iostream>
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <cstdlib>
 
 using namespace rcsc;
+
+namespace {
+
+// Lectura de opciones por variable de entorno, para ajustar el equipo en el
+// torneo sin recompilar. start.sh hereda el entorno de quien lo lanza.
+bool
+rl_env_flag( const char * nombre, bool por_defecto )
+{
+    const char * v = std::getenv( nombre );
+    if ( ! v || ! *v ) return por_defecto;
+    return v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 's' || v[0] == 'S';
+}
+
+double
+rl_env_double( const char * nombre, double por_defecto )
+{
+    const char * v = std::getenv( nombre );
+    if ( ! v || ! *v ) return por_defecto;
+    char * fin = nullptr;
+    const double x = std::strtod( v, &fin );
+    return ( fin != v ) ? x : por_defecto;
+}
+
+}
 
 /*-------------------------------------------------------------------*/
 /*!
@@ -253,12 +278,27 @@ const bool RL_TODOS_LOS_DE_CAMPO = true;    // true = los 10 de campo usan la IA
 // Poner RL_ZONA_SEGURA_X muy negativo (p.ej. -60) desactiva la zona.
 const double RL_ZONA_SEGURA_X = -25.0;
 
-// Repliegue por cansancio: el modelo se entreno con stamina_capacity=-1 (sin
-// cansancio) y conduce casi siempre a potencia maxima, asi que en partidos con
-// cansancio puede vaciarse la stamina. Si la stamina baja de este valor,
-// decide HELIOS, que si administra el esfuerzo. La stamina maxima tipica es
-// 8000. 0.0 = desactivado (comportamiento validado). Probar 2500 a 3000.
-const double RL_STAMINA_MIN = 0.0;
+// Repliegue por cansancio (variable de entorno RL_STAMINA_MIN): si la stamina
+// baja de este valor, decide HELIOS. La stamina maxima tipica es 8000.
+// 0 = desactivado (default).
+static const double RL_STAMINA_MIN = rl_env_double( "RL_STAMINA_MIN", 0.0 );
+
+// Tiro (RL_TIRO_HELIOS, default 1): cuando la red elige 'tirar', primero se usa
+// el tiro de HELIOS (Bhv_StrictCheckShoot), que busca el mejor rumbo evitando al
+// portero. Antes se usaba solo Body_ForceShoot, que apunta SIEMPRE al centro
+// del arco, donde esta el portero. Si HELIOS no encuentra rumbo, se usa
+// Body_ForceShoot igual que antes. RL_TIRO_HELIOS=0 vuelve al tiro viejo.
+static const bool RL_TIRO_HELIOS = rl_env_flag( "RL_TIRO_HELIOS", true );
+
+// Esfuerzo al conducir (RL_DASH_HELIOS, default 0): la conduccion iba siempre a
+// potencia maxima. Con 1, usa la potencia que HELIOS usa para correr sin balon
+// (Strategy::get_normal_dash_power), que baja el ritmo cuando la stamina cae,
+// con un piso que no vacia mas la stamina. Pensado para partidos con cansancio.
+static const bool RL_DASH_HELIOS = rl_env_flag( "RL_DASH_HELIOS", false );
+
+// Metrica: cuantos tiros salieron con el rumbo de HELIOS y cuantos al centro.
+static long s_tiros_helios = 0;
+static long s_tiros_centro = 0;
 {
     const int mi_unum = world().self().unum();
     const bool rl_por_rol = ( mi_unum != 1 )
@@ -282,9 +322,12 @@ const double RL_STAMINA_MIN = 0.0;
 
         // x del balon en "mi campo": negativa cerca de mi arco, positiva cerca
         // del rival, sin importar el lado en el que juegue el equipo.
-        const double x_balon_propio = ( world().ourSide() == rcsc::LEFT )
-                                      ? world().ball().pos().x
-                                      : -world().ball().pos().x;
+        // El WorldModel de librcsc ya normaliza las coordenadas: el equipo propio
+        // siempre ataca hacia +x, juegue en el lado que juegue (HELIOS compara
+        // ball().pos().x < -36 sin mirar el lado). La version anterior invertia
+        // la x cuando jugabamos del lado derecho, lo que daba la zona segura al
+        // reves: IA apagada en ataque y encendida en defensa.
+        const double x_balon_propio = world().ball().pos().x;
         const bool en_zona_segura = ( x_balon_propio < RL_ZONA_SEGURA_X );
         const double mi_stamina = world().self().stamina();
         const bool sin_fuerzas = ( RL_STAMINA_MIN > 0.0 && mi_stamina < RL_STAMINA_MIN );
@@ -324,6 +367,8 @@ const double RL_STAMINA_MIN = 0.0;
                           << " desviadas_cansancio=" << s_desviadas_cansancio
                           << " stamina=" << static_cast< int >( mi_stamina )
                           << " stamina_min=" << static_cast< int >( s_stamina_min )
+                          << " tiros_helios=" << s_tiros_helios
+                          << " tiros_centro=" << s_tiros_centro
                           << std::endl;
             }
         }
@@ -400,7 +445,16 @@ const double RL_STAMINA_MIN = 0.0;
 
                     if ( accion == "tirar" )
                     {
-                        rl_actuo = Body_ForceShoot().execute( this );
+                        if ( RL_TIRO_HELIOS && Bhv_StrictCheckShoot().execute( this ) )
+                        {
+                            rl_actuo = true;
+                            ++s_tiros_helios;
+                        }
+                        else
+                        {
+                            rl_actuo = Body_ForceShoot().execute( this );
+                            ++s_tiros_centro;
+                        }
                     }
                     else if ( accion == "pase_seguro" || accion == "pase_adelante" )
                     {
@@ -408,8 +462,23 @@ const double RL_STAMINA_MIN = 0.0;
                     }
                     else if ( accion == "conducir" )
                     {
+                        double potencia = rcsc::ServerParam::i().maxDashPower();
+                        if ( RL_DASH_HELIOS )
+                        {
+                            potencia = Strategy::get_normal_dash_power( world() );
+                            if ( ! world().self().staminaModel().capacityIsEmpty() )
+                            {
+                                // piso: la potencia que la stamina recupera por
+                                // ciclo, para no conducir casi parado
+                                const double equilibrio = world().self().playerType().staminaIncMax()
+                                                          * world().self().recovery();
+                                potencia = std::max( potencia,
+                                                     std::min( equilibrio,
+                                                               rcsc::ServerParam::i().maxDashPower() ) );
+                            }
+                        }
                         rl_actuo = Body_Dribble2008( rcsc::Vector2D( tx, ty ), 1.0,
-                                                     rcsc::ServerParam::i().maxDashPower(), 2 ).execute( this );
+                                                     potencia, 2 ).execute( this );
                     }
                     else if ( accion == "proteger" )
                     {
