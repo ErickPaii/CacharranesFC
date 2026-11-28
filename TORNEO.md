@@ -90,6 +90,10 @@ Son reglas, no afectan al modelo. Se fijan por variable de entorno:
 | `HOLGURA_MIN` | 2.5 | Metros mínimos de despeje para considerar un pase. Más alto = pases más seguros, menos opciones |
 | `CONDUCCION_HISTERESIS` | 0.0 | Bonus a mantener el rumbo al conducir. Evita que "baile" cambiando de dirección. Probar 1.5–3.0 |
 | `R_PINGPONG` | 0.0 | Castigo al pase A→B→A. Desactivado: esos pases pueden ser necesarios |
+| `ZONA_REMATE` | 0 | `1` = fuerza el tiro en ocasión clara de gol (cerca del arco, ángulo abierto, sin rival encima), sin preguntar a la red. Corrige que el modelo dude frente al arco |
+| `REMATE_DIST` | 16.5 | Distancia máx. al arco (m) para la zona de remate. ~borde del área |
+| `REMATE_ANGULO` | 18.0 | Ángulo mínimo del arco visible (grados) para rematar |
+| `REMATE_PRESION` | 2.5 | Si hay un rival a menos de esto (m) del balón, no fuerza el remate |
 
 Ejemplo (pases más seguros y conducción más decidida):
 

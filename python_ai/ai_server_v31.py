@@ -65,6 +65,18 @@ HOLGURA_MIN = float(os.environ.get("HOLGURA_MIN", "2.5"))
 #   anterior, para que el jugador no "baile" cambiando de direccion cada ciclo.
 #   0.0 = desactivado (comportamiento validado). Probar 1.5 a 3.0.
 CONDUCCION_HISTERESIS = float(os.environ.get("CONDUCCION_HISTERESIS", "0.0"))
+#
+# ZONA DE REMATE: la red aprendio a tirar poco (cada tiro sin gol la castiga,
+# mientras conducir casi siempre suma), asi que duda frente al arco abierto.
+# Esta regla FUERZA el tiro cuando hay una ocasion clara, sin preguntarle a la
+# red: dentro de REMATE_DIST metros del arco, con la porteria vista a mas de
+# REMATE_ANGULO grados, y sin rival a menos de REMATE_PRESION metros del balon.
+# Es determinista (como HELIOS: si ve el arco, dispara) y no toca el modelo.
+# 1 = activado, 0 = desactivado (default, comportamiento validado).
+ZONA_REMATE = os.environ.get("ZONA_REMATE", "0") == "1"
+REMATE_DIST = float(os.environ.get("REMATE_DIST", "16.5"))     # ~borde del area grande
+REMATE_ANGULO = float(os.environ.get("REMATE_ANGULO", "18.0")) # arco visible (grados)
+REMATE_PRESION = float(os.environ.get("REMATE_PRESION", "2.5"))# rival mas cercano al balon
 
 PASE_MIN, PASE_MAX = 4.0, 30.0
 R_GOL = 20.0
@@ -114,7 +126,7 @@ CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_
                "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n",
                "reconexiones", "pases_intentados", "pct_pases_ok",
                "perd_conducir", "perd_pase", "perd_proteger",
-               "stamina_media", "stamina_min", "pct_cambio_rumbo"]
+               "stamina_media", "stamina_min", "pct_cambio_rumbo", "remates_forzados"]
               + NOMBRES_ACCIONES)
 if not os.path.exists(RUTA_METRICAS):
     with open(RUTA_METRICAS, "w", newline="") as f:
@@ -127,7 +139,7 @@ VENT = {"acciones": [0] * 5, "recompensas": [], "perdidas": 0, "pases_ok": 0,
         "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0],
         "timeouts_descartados": 0, "reconexiones": 0,
         "pases_intentados": 0, "perd_conducir": 0, "perd_pase": 0, "perd_proteger": 0,
-        "stamina_suma": 0.0, "stamina_n": 0, "stamina_min": None}
+        "stamina_suma": 0.0, "stamina_n": 0, "stamina_min": None, "remates_forzados": 0}
 LAT = {"suma": 0.0, "n": 0, "max": 0.0}   # latencia de decidir() por ventana
 ERR = {"n": 0}
 # contador de conexiones aceptadas: las primeras ~11 son el arranque (un jugador
@@ -270,6 +282,18 @@ def analizar(e):
     dist_g = dist(x, y, GOAL_X, GOAL_Y)
     presion = any(dist(x, y, r["x"], r["y"]) <= RADIO_PRESION for r in rivales)
     plan["mascara"] = [dist_g <= DIST_MAX_TIRO, bool(seguros), bool(adelante), True, presion]
+
+    # Zona de remate: ocasion clara de gol -> tirar sin consultar a la red.
+    # Se mide desde el balon (bx,by), que es donde se patea.
+    if ZONA_REMATE:
+        dist_balon_g = dist(bx, by, GOAL_X, GOAL_Y)
+        angulo = apertura_arco(bx, by)
+        rival_cerca = min((dist(bx, by, r["x"], r["y"]) for r in rivales), default=99.0)
+        plan["rematar"] = (dist_balon_g <= REMATE_DIST
+                           and angulo >= REMATE_ANGULO
+                           and rival_cerca >= REMATE_PRESION)
+    else:
+        plan["rematar"] = False
     return plan
 
 
@@ -439,7 +463,14 @@ def decidir(e):
         if not descartado and G["pendiente"] is not None:
             cerrar_pendiente(e, vector, plan["mascara"])
 
-        accion_id = agente.seleccionar_accion(vector, plan["mascara"], entrenando=not MODO_EVALUACION)
+        if plan.get("rematar"):
+            # Ocasion clara de gol: tiramos sin consultar a la red, que aprendio
+            # a dudar. 'tirar' es la accion 0. La mascara ya permite tirar aqui
+            # (estamos dentro de DIST_MAX_TIRO), pero forzamos por si acaso.
+            accion_id = NOMBRES_ACCIONES.index("tirar")
+            VENT["remates_forzados"] = VENT.get("remates_forzados", 0) + 1
+        else:
+            accion_id = agente.seleccionar_accion(vector, plan["mascara"], entrenando=not MODO_EVALUACION)
         if accion_id is None:
             return {"accion": "helios"}
         nombre = NOMBRES_ACCIONES[accion_id]
@@ -555,7 +586,7 @@ def leer_ventana():
         for k in ("perdidas", "pases_ok", "goles", "goles_contra", "tiros_sin_gol",
                   "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados",
                   "reconexiones", "pases_intentados", "perd_conducir", "perd_pase",
-                  "perd_proteger", "stamina_n"):
+                  "perd_proteger", "stamina_n", "remates_forzados"):
             VENT[k] = 0
         VENT["stamina_suma"] = 0.0
         VENT["stamina_min"] = None
@@ -607,7 +638,7 @@ def bucle_entrenamiento():
                   f"pases_ok={w['pases_ok']}/{w['pases_intentados']}({w['pct_pases_ok']:.0f}%) "
                   f"perd(cond/pase/prot)={w['perd_conducir']}/{w['perd_pase']}/{w['perd_proteger']} "
                   f"stamina={w['stamina_media']:.0f}(min {w['stamina_min'] if w['stamina_min'] is not None else '-'}) "
-                  f"cambio_rumbo={w['pct_cambio_rumbo']:.0f}%")
+                  f"cambio_rumbo={w['pct_cambio_rumbo']:.0f}% remates_forzados={w['remates_forzados']}")
             fila = {"t": int(ahora), "buffer": len(agente.buffer), "epsilon": round(agente.epsilon, 4),
                     "pasos": agente.pasos_dados, "rec_media": round(rec_media, 4),
                     "loss_media": round(loss_media, 4), "n_trans": len(rec),
@@ -628,7 +659,8 @@ def bucle_entrenamiento():
                     "perd_proteger": w["perd_proteger"],
                     "stamina_media": round(w["stamina_media"], 1),
                     "stamina_min": round(w["stamina_min"], 1) if w["stamina_min"] is not None else "",
-                    "pct_cambio_rumbo": round(w["pct_cambio_rumbo"], 1)}
+                    "pct_cambio_rumbo": round(w["pct_cambio_rumbo"], 1),
+                    "remates_forzados": w["remates_forzados"]}
             fila.update(dict(zip(NOMBRES_ACCIONES, w["acciones"])))
             with open(RUTA_METRICAS, "a", newline="") as f:
                 csv.DictWriter(f, fieldnames=CAMPOS_CSV).writerow(fila)
