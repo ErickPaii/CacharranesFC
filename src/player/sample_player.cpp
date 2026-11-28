@@ -281,6 +281,34 @@ const double RL_ZONA_SEGURA_X = -25.0;
         const bool en_zona_segura = ( x_balon_propio < RL_ZONA_SEGURA_X );
         const bool rl_habilitado = rl_por_rol && ! en_zona_segura;
 
+        // --- Instrumentacion por jugador (no cambia comportamiento) ---
+        // Cada jugador es un proceso aparte, asi que estos 'static' son
+        // por-jugador. Contamos, de las veces que tuvo el balon pateable:
+        //   consultas_ia      = uso la IA (rl_habilitado)
+        //   desviadas_zona    = su rol permitia IA pero la zona segura lo mando a HELIOS
+        // Cada jugador imprime su resumen por stderr cada ~60 s (600 ciclos).
+        {
+            static long s_consultas_ia = 0;
+            static long s_desviadas_zona = 0;
+            static int  s_ultimo_reporte_j = -10000;
+            if ( rl_habilitado )
+            {
+                ++s_consultas_ia;
+            }
+            else if ( rl_por_rol && en_zona_segura )
+            {
+                ++s_desviadas_zona;
+            }
+            if ( ciclo - s_ultimo_reporte_j >= 600 )
+            {
+                s_ultimo_reporte_j = ciclo;
+                std::cerr << "[IA-JUGADOR] unum=" << mi_unum
+                          << " consultas_ia=" << s_consultas_ia
+                          << " desviadas_zona_segura=" << s_desviadas_zona
+                          << std::endl;
+            }
+        }
+
         if ( rl_habilitado )
         {
             // Resumen de timeouts cada ~60 s (600 ciclos). Lo imprime solo el

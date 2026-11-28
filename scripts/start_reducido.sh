@@ -36,7 +36,10 @@ config_dir="${DIR}/formations-dt"
 coach_conf="${DIR}/coach.conf"
 team_graphic="--use_team_graphic off"
 
-number=5
+# Numero de rivales HELIOS. Se puede fijar sin editar el script con la variable
+# de entorno NUM_RIVALES, p.ej.:  NUM_RIVALES=7 ./start_reducido.sh
+# (el flag -n/--number, si se pasa, tiene prioridad). Por defecto 5.
+number="${NUM_RIVALES:-5}"
 usecoach="true"
 
 unum=0
