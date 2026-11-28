@@ -91,6 +91,9 @@ for i in range(n_bloques):
         print(f"  pases: {int(ok)} completados de {int(intent)} intentados ({pct})")
         print(f"  balones perdidos por accion: conducir {int(g(sel, 'perd_conducir'))}  "
               f"pase {int(g(sel, 'perd_pase'))}  proteger {int(g(sel, 'perd_proteger'))}")
+    if g(sel, "sin_lista_helios") > 0:
+        print(f"  AVISO: {int(g(sel, 'sin_lista_helios'))} consultas sin lista de pases de HELIOS "
+              f"(el C++ no esta recompilado o RL_PASES_HELIOS=0): se uso el pase viejo")
     if "remates_forzados" in sel[0]:
         print(f"  remates forzados por la zona de remate: {int(g(sel, 'remates_forzados'))}")
     if "stamina_media" in sel[0]:

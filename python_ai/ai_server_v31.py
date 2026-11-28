@@ -87,6 +87,12 @@ SHAPING_DIST_MIN = float(os.environ.get("SHAPING_DIST_MIN", "0.0"))
 # LR: tasa de aprendizaje. 1e-3 es la de siempre; para ajustar un modelo que ya
 #   juega bien conviene mas baja (p.ej. 3e-4) para que no se desvie rapido.
 LR = float(os.environ.get("LR", "1e-3"))
+# PASES_HELIOS: 1 = los pases disponibles salen de la lista que manda el C++
+#   (planificador de HELIOS): punto de recepcion adelantado al receptor,
+#   velocidad de salida de HELIOS y descartados los que un rival corta antes.
+#   0 = pase viejo: al punto donde esta el companero ahora, llegando a ~0.8 m/ciclo,
+#   con un chequeo solo por distancia a la linea del pase.
+PASES_HELIOS = os.environ.get("PASES_HELIOS", "0") == "1"
 # BUFFER_MIN_ENTRENAR: no entrenar hasta tener estas transiciones. Con un buffer
 #   recien vaciado evita aprender de un puñado de jugadas. 32 = como antes.
 BUFFER_MIN_ENTRENAR = int(os.environ.get("BUFFER_MIN_ENTRENAR", "32"))
@@ -144,7 +150,7 @@ print(f"[CONFIG] modo={'eval' if MODO_EVALUACION else 'entrenamiento'} "
       f"ZONA_REMATE={int(ZONA_REMATE)} REMATE_DIST={REMATE_DIST} REMATE_ANGULO={REMATE_ANGULO} "
       f"HOLGURA_MIN={HOLGURA_MIN} CONDUCCION_HISTERESIS={CONDUCCION_HISTERESIS} "
       f"R_PINGPONG={R_PINGPONG} SHAPING_DIST_MIN={SHAPING_DIST_MIN} LR={LR} "
-      f"BUFFER_MIN_ENTRENAR={BUFFER_MIN_ENTRENAR}")
+      f"BUFFER_MIN_ENTRENAR={BUFFER_MIN_ENTRENAR} PASES_HELIOS={int(PASES_HELIOS)}")
 
 CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_trans",
                "perdidas_balon", "pases_ok", "goles", "goles_contra",
@@ -154,7 +160,8 @@ CAMPOS_CSV = (["t", "buffer", "epsilon", "pasos", "rec_media", "loss_media", "n_
                "timeouts_descartados", "lat_media_ms", "lat_max_ms", "lat_n",
                "reconexiones", "pases_intentados", "pct_pases_ok",
                "perd_conducir", "perd_pase", "perd_proteger",
-               "stamina_media", "stamina_min", "pct_cambio_rumbo", "remates_forzados"]
+               "stamina_media", "stamina_min", "pct_cambio_rumbo", "remates_forzados",
+               "sin_lista_helios"]
               + NOMBRES_ACCIONES)
 if not os.path.exists(RUTA_METRICAS):
     with open(RUTA_METRICAS, "w", newline="") as f:
@@ -167,7 +174,8 @@ VENT = {"acciones": [0] * 5, "recompensas": [], "perdidas": 0, "pases_ok": 0,
         "pingpong": 0, "asistencias": 0, "tiros_b": [0, 0, 0], "goles_b": [0, 0, 0],
         "timeouts_descartados": 0, "reconexiones": 0,
         "pases_intentados": 0, "perd_conducir": 0, "perd_pase": 0, "perd_proteger": 0,
-        "stamina_suma": 0.0, "stamina_n": 0, "stamina_min": None, "remates_forzados": 0}
+        "stamina_suma": 0.0, "stamina_n": 0, "stamina_min": None, "remates_forzados": 0,
+        "sin_lista_helios": 0}
 LAT = {"suma": 0.0, "n": 0, "max": 0.0}   # latencia de decidir() por ventana
 ERR = {"n": 0}
 # contador de conexiones aceptadas: las primeras ~11 son el arranque (un jugador
@@ -289,22 +297,43 @@ def analizar(e):
     rivales = e.get("rivales", [])
     companeros = e.get("companeros", [])
 
-    candidatos = []
-    for c in companeros:
-        d = dist(bx, by, c["x"], c["y"])
-        if c.get("unum") != 1 and PASE_MIN <= d <= PASE_MAX:
-            h = holgura_pase(bx, by, c, rivales)
-            if h >= HOLGURA_MIN:
-                candidatos.append((c, d, h))
-
-    seguros = [t for t in candidatos if t[0]["x"] <= x + 3.0]
-    adelante = [t for t in candidatos if t[0]["x"] > x + 3.0]
-
     plan = {}
-    if seguros:
-        plan["seguro"] = objetivo_pase(max(seguros, key=lambda t: (min(t[2], 8.0), -t[1])))
-    if adelante:
-        plan["adelante"] = objetivo_pase(max(adelante, key=lambda t: t[0]["x"]))
+    lista_helios = e.get("pases_helios") if PASES_HELIOS else None
+    if PASES_HELIOS and lista_helios is None:
+        VENT["sin_lista_helios"] += 1   # el C++ no la manda: falta recompilar
+
+    if lista_helios is not None:
+        # Pases del planificador de HELIOS. 'espacio' = distancia del punto de
+        # recepcion al rival mas cercano.
+        candidatos = []
+        for p in lista_helios:
+            d = dist(bx, by, p["x"], p["y"])
+            if p.get("unum") == 1 or not (PASE_MIN <= d <= PASE_MAX):
+                continue
+            espacio = min((dist(p["x"], p["y"], r["x"], r["y"]) for r in rivales), default=20.0)
+            candidatos.append((p, d, espacio))
+        seguros = [t for t in candidatos if t[0]["x"] <= x + 3.0]
+        adelante = [t for t in candidatos if t[0]["x"] > x + 3.0]
+        if seguros:
+            p, _, _ = max(seguros, key=lambda t: (min(t[2], 8.0), -t[1]))
+            plan["seguro"] = (p["x"], p["y"], min(3.0, float(p["v"])))
+        if adelante:
+            p, _, _ = max(adelante, key=lambda t: t[0]["x"])
+            plan["adelante"] = (p["x"], p["y"], min(3.0, float(p["v"])))
+    else:
+        candidatos = []
+        for c in companeros:
+            d = dist(bx, by, c["x"], c["y"])
+            if c.get("unum") != 1 and PASE_MIN <= d <= PASE_MAX:
+                h = holgura_pase(bx, by, c, rivales)
+                if h >= HOLGURA_MIN:
+                    candidatos.append((c, d, h))
+        seguros = [t for t in candidatos if t[0]["x"] <= x + 3.0]
+        adelante = [t for t in candidatos if t[0]["x"] > x + 3.0]
+        if seguros:
+            plan["seguro"] = objetivo_pase(max(seguros, key=lambda t: (min(t[2], 8.0), -t[1])))
+        if adelante:
+            plan["adelante"] = objetivo_pase(max(adelante, key=lambda t: t[0]["x"]))
     plan["conducir"] = objetivo_conduccion(e)
 
     dist_g = dist(x, y, GOAL_X, GOAL_Y)
@@ -621,7 +650,7 @@ def leer_ventana():
         for k in ("perdidas", "pases_ok", "goles", "goles_contra", "tiros_sin_gol",
                   "goles_de_tiro", "pingpong", "asistencias", "timeouts_descartados",
                   "reconexiones", "pases_intentados", "perd_conducir", "perd_pase",
-                  "perd_proteger", "stamina_n", "remates_forzados"):
+                  "perd_proteger", "stamina_n", "remates_forzados", "sin_lista_helios"):
             VENT[k] = 0
         VENT["stamina_suma"] = 0.0
         VENT["stamina_min"] = None
@@ -675,7 +704,7 @@ def bucle_entrenamiento():
                   f"pases_ok={w['pases_ok']}/{w['pases_intentados']}({w['pct_pases_ok']:.0f}%) "
                   f"perd(cond/pase/prot)={w['perd_conducir']}/{w['perd_pase']}/{w['perd_proteger']} "
                   f"stamina={w['stamina_media']:.0f}(min {w['stamina_min'] if w['stamina_min'] is not None else '-'}) "
-                  f"cambio_rumbo={w['pct_cambio_rumbo']:.0f}% remates_forzados={w['remates_forzados']}")
+                  f"cambio_rumbo={w['pct_cambio_rumbo']:.0f}% remates_forzados={w['remates_forzados']} sin_lista_helios={w['sin_lista_helios']}")
             fila = {"t": int(ahora), "buffer": len(agente.buffer), "epsilon": round(agente.epsilon, 4),
                     "pasos": agente.pasos_dados, "rec_media": round(rec_media, 4),
                     "loss_media": round(loss_media, 4), "n_trans": len(rec),
@@ -697,7 +726,8 @@ def bucle_entrenamiento():
                     "stamina_media": round(w["stamina_media"], 1),
                     "stamina_min": round(w["stamina_min"], 1) if w["stamina_min"] is not None else "",
                     "pct_cambio_rumbo": round(w["pct_cambio_rumbo"], 1),
-                    "remates_forzados": w["remates_forzados"]}
+                    "remates_forzados": w["remates_forzados"],
+                    "sin_lista_helios": w["sin_lista_helios"]}
             fila.update(dict(zip(NOMBRES_ACCIONES, w["acciones"])))
             with open(RUTA_METRICAS, "a", newline="") as f:
                 csv.DictWriter(f, fieldnames=CAMPOS_CSV).writerow(fila)

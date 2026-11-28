@@ -14,6 +14,7 @@
 #     ZONA_REMATE=1      tira en ocasiones claras sin preguntar a la red
 #     RL_TIRO_HELIOS=1   el tiro apunta donde no esta el portero
 #     RL_DASH_HELIOS=1   conduce administrando la stamina (partidos con cansancio)
+#     PASES_HELIOS=1     los pases salen del planificador de HELIOS
 #     HOLGURA_MIN=2.5    despeje minimo para pasar (m)
 #     CONDUCCION_HISTERESIS=0.0
 #
@@ -31,6 +32,8 @@ export RL_TIRO_HELIOS="${RL_TIRO_HELIOS:-1}"
 export RL_DASH_HELIOS="${RL_DASH_HELIOS:-1}"
 export HOLGURA_MIN="${HOLGURA_MIN:-2.5}"
 export CONDUCCION_HISTERESIS="${CONDUCCION_HISTERESIS:-0.0}"
+export PASES_HELIOS="${PASES_HELIOS:-1}"
+export RL_PASES_HELIOS="${RL_PASES_HELIOS:-1}"
 EQUIPO="${EQUIPO:-CacharranesFC}"
 
 LOG_IA="/tmp/cacharranes_ia.log"
@@ -86,7 +89,7 @@ fi
 echo "IA lista. Log en ${LOG_IA}"
 grep -m1 "Modelo cargado" "${LOG_IA}" || true
 grep -m1 "\[CONFIG\]" "${LOG_IA}" || true
-echo "C++: RL_TIRO_HELIOS=${RL_TIRO_HELIOS} RL_DASH_HELIOS=${RL_DASH_HELIOS}"
+echo "C++: RL_TIRO_HELIOS=${RL_TIRO_HELIOS} RL_DASH_HELIOS=${RL_DASH_HELIOS} RL_PASES_HELIOS=${RL_PASES_HELIOS}"
 
 # --- 2) los 11 jugadores (heredan RL_TIRO_HELIOS y RL_DASH_HELIOS) ---
 echo "Arrancando los 11 jugadores como '${EQUIPO}' (servidor rcss en ${HOST})..."

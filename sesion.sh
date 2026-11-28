@@ -47,6 +47,8 @@ export RL_TIRO_HELIOS="${RL_TIRO_HELIOS:-1}"
 export RL_DASH_HELIOS="${RL_DASH_HELIOS:-1}"
 export HOLGURA_MIN="${HOLGURA_MIN:-2.5}"
 export CONDUCCION_HISTERESIS="${CONDUCCION_HISTERESIS:-0.0}"
+export PASES_HELIOS="${PASES_HELIOS:-1}"
+export RL_PASES_HELIOS="${RL_PASES_HELIOS:-1}"
 # Solo afectan al entrenamiento:
 export SHAPING_DIST_MIN="${SHAPING_DIST_MIN:-16.5}"
 export LR="${LR:-3e-4}"
@@ -131,7 +133,7 @@ if [ "${MODO}" != "control" ]; then
 else
     echo "Modo control: sin IA, los jugadores juegan como HELIOS puro."
 fi
-echo "C++: RL_TIRO_HELIOS=${RL_TIRO_HELIOS} RL_DASH_HELIOS=${RL_DASH_HELIOS}"
+echo "C++: RL_TIRO_HELIOS=${RL_TIRO_HELIOS} RL_DASH_HELIOS=${RL_DASH_HELIOS} RL_PASES_HELIOS=${RL_PASES_HELIOS}"
 
 # --- 2) rcssserver ---
 if [ "${MODO}" = "partido" ]; then

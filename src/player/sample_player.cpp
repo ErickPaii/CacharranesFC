@@ -57,6 +57,7 @@
 
 #include "bhv_custom_before_kick_off.h"
 #include "bhv_strict_check_shoot.h"
+#include "strict_check_pass_generator.h"
 
 #include "view_tactical.h"
 
@@ -296,6 +297,11 @@ static const bool RL_TIRO_HELIOS = rl_env_flag( "RL_TIRO_HELIOS", true );
 // con un piso que no vacia mas la stamina. Pensado para partidos con cansancio.
 static const bool RL_DASH_HELIOS = rl_env_flag( "RL_DASH_HELIOS", false );
 
+// Pases (RL_PASES_HELIOS, default 1): se envian a Python los pases que el
+// planificador de HELIOS (StrictCheckPassGenerator) considera seguros, con su
+// punto de recepcion y su velocidad. Python decide si los usa (PASES_HELIOS).
+static const bool RL_PASES_HELIOS = rl_env_flag( "RL_PASES_HELIOS", true );
+
 // Metrica: cuantos tiros salieron con el rumbo de HELIOS y cuantos al centro.
 static long s_tiros_helios = 0;
 static long s_tiros_centro = 0;
@@ -420,6 +426,25 @@ static long s_tiros_centro = 0;
                 rivales_arr.push_back( { {"x", o->pos().x}, {"y", o->pos().y} } );
             }
             estado_json["rivales"] = rivales_arr;
+
+            // Pases que HELIOS da por seguros: punto de recepcion (adelantado
+            // a donde va a estar el receptor), velocidad de salida, y ya
+            // descartados los que un rival alcanza antes que el balon.
+            if ( RL_PASES_HELIOS )
+            {
+                nlohmann::json pases_arr = nlohmann::json::array();
+                const auto & cursos = StrictCheckPassGenerator::instance().courses( world() );
+                for ( const auto & c : cursos )
+                {
+                    if ( ! c ) continue;
+                    if ( pases_arr.size() >= 150 ) break;
+                    pases_arr.push_back( { {"unum", c->targetPlayerUnum()},
+                                           {"x", c->targetPoint().x},
+                                           {"y", c->targetPoint().y},
+                                           {"v", c->firstBallSpeed()} } );
+                }
+                estado_json["pases_helios"] = pases_arr;
+            }
 
             // Si la consulta anterior de este jugador expiro por timeout,
             // avisamos al servidor para que descarte la jugada pendiente y no

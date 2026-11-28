@@ -100,7 +100,9 @@ Son reglas, no cambian el modelo. Se fijan por variable de entorno. La columna
 | `RL_TIRO_HELIOS` (C++) | 1 | 1 | El tiro usa `Bhv_StrictCheckShoot` (busca el hueco). Antes `Body_ForceShoot` apuntaba siempre al centro del arco |
 | `RL_DASH_HELIOS` (C++) | 0 | 1 | Conduce con la potencia que administra HELIOS según la stamina |
 | `RL_STAMINA_MIN` (C++) | 0 | 0 | Si la stamina baja de este valor, decide HELIOS. 0 = apagado |
-| `HOLGURA_MIN` | 2.5 | 2.5 | Metros de despeje mínimos para considerar un pase |
+| `PASES_HELIOS` | 0 | 1 | Los pases salen del planificador de HELIOS: recepción adelantada al receptor, su velocidad, y sin los que un rival corta antes. Si HELIOS no ve pase seguro, no hay pase disponible |
+| `RL_PASES_HELIOS` (C++) | 1 | 1 | El C++ manda a Python esa lista de pases. Si falta, el resumen avisa `sin lista de pases de HELIOS` |
+| `HOLGURA_MIN` | 2.5 | 2.5 | Solo con el pase viejo (`PASES_HELIOS=0`): metros de despeje mínimos |
 | `CONDUCCION_HISTERESIS` | 0 | 0 | Bonus a mantener el rumbo al conducir. Probar 1.5–3.0 |
 | `R_PINGPONG` | 0 | 0 | Castigo al pase A→B→A. Desactivado |
 
