@@ -93,6 +93,9 @@ Son reglas, no cambian el modelo. Se fijan por variable de entorno. La columna
 
 | Variable | Código | Torneo | Qué hace |
 |---|---|---|---|
+| `AGRESIVO` | 0 | 1 | Equipo agresivo: `proteger` solo se permite con un rival pegadísimo al balón, y si un rival está por robar y hay pase libre, se da el pase automático. Nada de aguantar el balón |
+| `PROTEGER_SOLO_SI` | 1.5 | 1.5 | Con `AGRESIVO=1`, solo deja proteger si el rival está a menos de esto (m) del balón |
+| `PASE_AUTO_SI` | 2.5 | 2.5 | Con `AGRESIVO=1`, si un rival está a menos de esto (m) del balón y hay pase libre, pasa automático |
 | `ZONA_REMATE` | 0 | 1 | Fuerza el tiro en ocasión clara (cerca del arco, ángulo abierto, sin rival encima) |
 | `REMATE_DIST` | 16.5 | 16.5 | Distancia máx. al arco (m) para la zona de remate |
 | `REMATE_ANGULO` | 25 | 25 | Ángulo mínimo de arco visible. Con 10–25° se convirtió el 11% de los tiros (21/183); con ≥25°, el 33% (476/1445) |
