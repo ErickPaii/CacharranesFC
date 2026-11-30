@@ -1,0 +1,124 @@
+==========================================================================
+  CACHARRANES FC — COMANDOS PARA EL TORNEO
+==========================================================================
+
+  Lee primero "LO MAS IMPORTANTE". Luego copia los comandos del escenario
+  que corresponda. Todos los comandos van en una terminal cada uno.
+
+==========================================================================
+  LO MAS IMPORTANTE (leer antes de empezar)
+==========================================================================
+
+1) TU EQUIPO = IA (Python) + JUGADORES (C++) JUNTOS EN LA MISMA MAQUINA.
+   Los jugadores se conectan a la IA en 127.0.0.1:5000 (misma maquina).
+   NO se puede tener la IA en un PC y los jugadores en otro.
+   => Donde corra CacharranesFC, ahi corren LAS DOS COSAS.
+
+2) EL SERVIDOR DEL PARTIDO (rcssserver) puede estar en otra maquina.
+   Tus jugadores se conectan a el con  -h <IP_DEL_SERVIDOR>.
+   La IA SIEMPRE es local (127.0.0.1); el -h NO la afecta.
+
+3) TU PC DE CASA ES SOLO MONITOR. Tu equipo lo corre quien tenga la
+   maquina del partido (la laptop de tu amiga o el PC del profesor),
+   despues de descargar el repo ahi.
+
+4) ORDEN SIEMPRE: 1 rcssserver  ->  2 la IA  ->  3 los jugadores.
+   La IA debe estar lista ANTES de lanzar los jugadores.
+
+5) PARAR TODO (cuando termine un partido, antes del siguiente):
+   pkill -9 sample_player; pkill -9 sample_coach; pkill -f ai_server_v31.py
+
+==========================================================================
+  PREPARAR LA MAQUINA DONDE CORRERA CACHARRANES (una sola vez)
+==========================================================================
+
+  git clone https://github.com/ErickPaii/CacharranesFC.git
+  cd CacharranesFC
+  git checkout feat/torneo
+  ./bootstrap && ./configure && make -j$(nproc)
+  python3 -m venv .venv
+  source .venv/bin/activate
+  pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+  Comprobar que el modelo esta:
+  ls -la modelo_torneo.pt
+
+==========================================================================
+  ESCENARIO A — EL SERVIDOR ESTA EN LA MISMA MAQUINA QUE CACHARRANES
+  (p.ej. tu amiga monta servidor Y tu equipo en su laptop)
+==========================================================================
+
+  TERMINAL 1 — servidor del partido:
+    rcssserver server::coach=on server::coach_w_referee=on server::half_time=999999 server::game_logging=off server::text_logging=off server::stamina_capacity=-1
+
+  TERMINAL 2 — monitor (para ver el partido):
+    rcssmonitor
+
+  TERMINAL 3 — la IA de Cacharranes (PRIMERO, antes de los jugadores):
+    cd ~/RoboCup/CacharranesFC && source .venv/bin/activate && ZONA_REMATE=1 AGRESIVO=1 PASES_HELIOS=1 python3 -u python_ai/ai_server_v31.py --eval
+
+  TERMINAL 4 — los 11 jugadores de Cacharranes:
+    cd ~/RoboCup/CacharranesFC/src && ./start.sh -t CacharranesFC
+
+  TERMINAL 5 — el equipo rival (su propio comando, segun su repo).
+
+==========================================================================
+  ESCENARIO B — EL SERVIDOR ESTA EN OTRA MAQUINA (p.ej. el PC del profesor)
+  Necesitas la IP del servidor. Supongamos 192.168.1.50
+==========================================================================
+
+  La IA va local igual (TERMINAL 3 identica al escenario A).
+  Solo cambia la TERMINAL 4 de los jugadores: se le dice la IP con -h
+
+  TERMINAL 3 — la IA (local, SIEMPRE 127.0.0.1):
+    cd ~/RoboCup/CacharranesFC && source .venv/bin/activate && ZONA_REMATE=1 AGRESIVO=1 PASES_HELIOS=1 python3 -u python_ai/ai_server_v31.py --eval
+
+  TERMINAL 4 — los jugadores, conectando al servidor remoto:
+    cd ~/RoboCup/CacharranesFC/src && ./start.sh -h 192.168.1.50 -t CacharranesFC
+
+  (El rcssserver y el rcssmonitor los levanta quien tenga el servidor.)
+
+==========================================================================
+  ATAJO: UN SOLO COMANDO (hace la IA + los jugadores juntos)
+==========================================================================
+
+  Si el servidor esta en la misma maquina:
+    cd ~/RoboCup/CacharranesFC && ./lanzar_torneo.sh
+
+  Si el servidor esta en otra maquina (IP 192.168.1.50):
+    cd ~/RoboCup/CacharranesFC && HOST=192.168.1.50 ./lanzar_torneo.sh
+
+  (lanzar_torneo.sh NO levanta rcssserver; eso lo hace quien monta el
+   servidor. Para detener: Ctrl+C.)
+
+==========================================================================
+  COMPROBACIONES ANTES DE CADA PARTIDO (30 segundos)
+==========================================================================
+
+  - La IA imprime:  Modelo cargado de modelo_torneo.pt
+  - La IA imprime una linea [CONFIG] con:  AGRESIVO=1 PASES_HELIOS=1 ZONA_REMATE=1
+  - Salen 11 lineas  "Jugador conectado"
+  - En el monitor el equipo se llama  CacharranesFC  (no HELIOS_base)
+
+==========================================================================
+  OJO CON EL CANSANCIO (stamina)
+==========================================================================
+
+  Cacharranes se entreno SIN cansancio (stamina_capacity=-1).
+  - Si TU gente monta el servidor: usar el comando de arriba, que ya lleva
+    server::stamina_capacity=-1  -> tu equipo juega como entreno.
+  - Si el servidor lo monta OTRO sin ese parametro: habra cansancio. Tu
+    equipo ya trae RL_DASH_HELIOS=1 (administra el esfuerzo), pero rinde
+    mejor sin cansancio. Si puedes, pide que pongan stamina_capacity=-1.
+
+==========================================================================
+  SI ALGO FALLA
+==========================================================================
+
+  - "no encuentro el modelo": falta modelo_torneo.pt. Crearlo con:
+      cp modelo_agresivo_noche.pt modelo_torneo.pt
+  - Los jugadores NO se conectan: la IA no esta arriba o se lanzo despues.
+    Parar todo (pkill de arriba) y arrancar en orden: servidor, IA, jugadores.
+  - El equipo sale como "HELIOS_base": falta  -t CacharranesFC  en start.sh
+  - Se congela a mitad de partido: puede ser cansancio (ver seccion de stamina).
+==========================================================================
