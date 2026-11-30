@@ -1,159 +1,216 @@
-# Guía para montar y probar Cacharranes FC (paso a paso, desde cero)
+# Guía completa para montar Cacharranes FC y jugar (desde cero)
 
-Esta guía es para la máquina donde van a CORRER los equipos y el partido
-(la laptop de la amiga o el PC del profesor). Sigue los pasos en orden.
+Para la persona que va a CORRER los equipos y el partido en su máquina
+(Ubuntu/Linux). Copia y pega cada comando tal cual, en una terminal.
 
-Importante de entrada:
-- El equipo Cacharranes = IA en Python + jugadores en C++. Las dos cosas
-  corren JUNTAS en la misma máquina (los jugadores hablan con la IA en
-  127.0.0.1:5000). No se pueden separar.
-- Hace falta tener instalado el stack de RoboCup: rcssserver, librcsc y
-  rcssmonitor. Si esta máquina ya los tiene (del curso), salta el PASO 0.
+Idea general (para no perderse):
+- El equipo Cacharranes = IA en Python + jugadores en C++. Van JUNTOS en la
+  misma máquina.
+- Para jugar hace falta: el simulador (rcssserver), su librería (librcsc), el
+  visor (rcssmonitor) y un equipo rival (helios-base) para probar.
+- Todo se instala una sola vez. Después, jugar es solo lanzar comandos.
 
-Todo esto es en Ubuntu/Linux, en una terminal.
+Carpetas que vamos a crear:  ~/RoboCup/  (todo vive aquí dentro)
 
-
-## PASO 0 — Instalar el stack de RoboCup (solo si la máquina NO lo tiene)
-
-Comprobar si ya está:
+--------------------------------------------------------------------------
+  PASO 0 — ¿Ya está instalado el simulador?
+--------------------------------------------------------------------------
 
     which rcssserver rcssmonitor
 
-- Si imprime dos rutas, YA está instalado -> salta al PASO 1.
-- Si no imprime nada, hay que instalarlo. Esto puede tardar. Sigue el orden:
-  librcsc primero, luego rcssserver y rcssmonitor, desde
-  https://github.com/rcsoccersim . Es la parte más lenta; si es la máquina
-  del profesor, lo normal es que ya esté lista.
+- Si imprime DOS rutas: ya está instalado. Salta al PASO 4.
+- Si no imprime nada (o solo una): sigue con el PASO 1.
 
-Dependencias base (por si acaso):
+--------------------------------------------------------------------------
+  PASO 1 — Programas base (dependencias)
+--------------------------------------------------------------------------
 
     sudo apt update
     sudo apt install -y build-essential automake autoconf libtool pkg-config \
-        libboost-all-dev nlohmann-json3-dev python3 python3-venv python3-pip
+        libboost-all-dev zlib1g-dev flex bison libfontconfig1-dev \
+        nlohmann-json3-dev git python3 python3-venv python3-pip \
+        qtbase5-dev qt5-qmake libqt5widgets5
 
+    mkdir -p ~/RoboCup
+    cd ~/RoboCup
 
-## PASO 1 — Descargar Cacharranes FC
+--------------------------------------------------------------------------
+  PASO 2 — Instalar el simulador (rcssserver) y el visor (rcssmonitor)
+--------------------------------------------------------------------------
 
-    cd ~
-    git clone https://github.com/ErickPaii/CacharranesFC.git
-    cd CacharranesFC
-    git checkout feat/torneo
+rcssserver:
 
-Comprobar que bajó el modelo entrenado:
+    cd ~/RoboCup
+    git clone https://github.com/rcsoccersim/rcssserver.git
+    cd rcssserver
+    ./bootstrap
+    ./configure
+    make -j$(nproc)
+    sudo make install
+    sudo ldconfig
 
-    ls -la modelo_torneo.pt
+rcssmonitor (el visor del campo):
 
-Debe aparecer el archivo. Si no, avisar a Erick (no se subió el modelo).
+    cd ~/RoboCup
+    git clone https://github.com/rcsoccersim/rcssmonitor.git
+    cd rcssmonitor
+    ./bootstrap
+    ./configure
+    make -j$(nproc)
+    sudo make install
+    sudo ldconfig
 
+Comprobar:
 
-## PASO 2 — Compilar los jugadores (C++)
+    which rcssserver rcssmonitor
 
-    cd ~/CacharranesFC
+Debe imprimir dos rutas. Si rcssserver no arranca luego por falta de
+librerías, correr:  sudo ldconfig
+
+--------------------------------------------------------------------------
+  PASO 3 — Instalar librcsc (la librería que usan los equipos)
+--------------------------------------------------------------------------
+
+    cd ~/RoboCup
+    git clone https://github.com/helios-base/librcsc.git
+    cd librcsc
+    ./bootstrap
+    ./configure --prefix=/usr/local
+    make -j$(nproc)
+    sudo make install
+    sudo ldconfig
+
+(Esta es la pieza más importante: sin librcsc, ni Cacharranes ni helios-base
+compilan. Si algo falla aquí, resolverlo antes de seguir.)
+
+--------------------------------------------------------------------------
+  PASO 4 — Descargar y compilar el RIVAL de prueba (helios-base)
+--------------------------------------------------------------------------
+
+helios-base es un equipo de ejemplo. Sirve para probar que Cacharranes juega,
+antes del torneo.
+
+    cd ~/RoboCup
+    git clone https://github.com/helios-base/helios-base.git
+    cd helios-base
     ./bootstrap
     ./configure
     make -j$(nproc)
 
-Al terminar debe existir el binario:
+Comprobar que se creó el jugador:
 
     ls -la src/sample_player
 
-Si `make` muestra errores, copiarlos y mandárselos a Erick. Lo más común es
-que falte librcsc: entonces falta el PASO 0.
+--------------------------------------------------------------------------
+  PASO 5 — Descargar y compilar CACHARRANES FC (nuestro equipo)
+--------------------------------------------------------------------------
 
+    cd ~/RoboCup
+    git clone https://github.com/ErickPaii/CacharranesFC.git
+    cd CacharranesFC
+    git checkout feat/torneo
+    ./bootstrap
+    ./configure
+    make -j$(nproc)
 
-## PASO 3 — Preparar Python (la IA)
+Comprobar el jugador y el modelo entrenado:
 
-    cd ~/CacharranesFC
+    ls -la src/sample_player modelo_torneo.pt
+
+Los dos deben aparecer. Si falta modelo_torneo.pt, avisar a Erick.
+
+--------------------------------------------------------------------------
+  PASO 6 — Preparar la IA de Cacharranes (Python + PyTorch)
+--------------------------------------------------------------------------
+
+    cd ~/RoboCup/CacharranesFC
     python3 -m venv .venv
     source .venv/bin/activate
+    pip install --upgrade pip
     pip install torch --index-url https://download.pytorch.org/whl/cpu
 
 Comprobar:
 
     python3 -c "import torch; print('torch OK')"
 
-Debe imprimir "torch OK". (La versión CPU basta; no hace falta GPU.)
+Debe imprimir  torch OK.  (Versión CPU, no hace falta tarjeta gráfica.)
 
+--------------------------------------------------------------------------
+  PASO 7 — PRUEBA: Cacharranes contra helios-base (5 terminales)
+--------------------------------------------------------------------------
 
-## PASO 4 — Prueba en solitario (Cacharranes contra un rival HELIOS)
+Abrir 5 terminales. Un comando en cada una, EN ESTE ORDEN.
 
-Esto confirma que todo funciona ANTES de enfrentar a otro equipo. Son 5
-terminales, en este orden. Cada comando en su propia terminal.
-
-TERMINAL 1 — el servidor del partido:
+TERMINAL 1 — el simulador (servidor del partido):
 
     rcssserver server::coach=on server::coach_w_referee=on server::half_time=999999 server::game_logging=off server::text_logging=off server::stamina_capacity=-1
 
-TERMINAL 2 — el monitor (la ventana del campo):
+TERMINAL 2 — el visor:
 
     rcssmonitor
 
-TERMINAL 3 — la IA de Cacharranes (PRIMERO, antes de los jugadores):
+TERMINAL 3 — la IA de Cacharranes (ESPERAR a que diga "esperando conexiones"):
 
-    cd ~/CacharranesFC && source .venv/bin/activate && ZONA_REMATE=1 AGRESIVO=1 PASES_HELIOS=1 python3 -u python_ai/ai_server_v31.py --eval
-
-  Esperar a que diga:  IA v3.1 esperando conexiones en 127.0.0.1:5000
+    cd ~/RoboCup/CacharranesFC && source .venv/bin/activate && ZONA_REMATE=1 AGRESIVO=1 PASES_HELIOS=1 python3 -u python_ai/ai_server_v31.py --eval
 
 TERMINAL 4 — los 11 jugadores de Cacharranes:
 
-    cd ~/CacharranesFC/src && ./start.sh -t CacharranesFC
+    cd ~/RoboCup/CacharranesFC/src && ./start.sh -t CacharranesFC
 
-TERMINAL 5 — un rival de prueba HELIOS (el helios-base normal, el equipo
-del curso). Si el rival está en este mismo repo como start_reducido:
+TERMINAL 5 — el rival helios-base:
 
-    cd ~/CacharranesFC/scripts && ./start_reducido.sh
+    cd ~/RoboCup/helios-base/src && ./start.sh -t HELIOS
 
-Qué mirar:
-- En TERMINAL 3 salen 11 líneas "Jugador conectado" y una línea [CONFIG]
-  con AGRESIVO=1 PASES_HELIOS=1 ZONA_REMATE=1.
-- En el monitor, un equipo se llama CacharranesFC.
-- El partido empieza solo con saque de medio cuando el árbitro lo indica.
+En el visor aparecen los dos equipos (CacharranesFC vs HELIOS). Para que el
+partido empiece, en la ventana del rcssmonitor pulsar  Kick Off  (o la tecla K).
 
-Para PARAR todo antes de otro partido:
+PARAR TODO antes del siguiente partido:
 
     pkill -9 sample_player; pkill -9 sample_coach; pkill -9 rcssserver; pkill -9 rcssmonitor; pkill -f ai_server_v31.py
 
+--------------------------------------------------------------------------
+  PASO 8 — PARTIDO DEL TORNEO contra el equipo de otro compañero
+--------------------------------------------------------------------------
 
-## PASO 5 — Partido real contra el equipo de otro compañero
+El servidor (TERMINAL 1) y el visor (TERMINAL 2) se montan UNA sola vez en una
+máquina. Cada equipo se conecta a ese servidor.
 
-El servidor y el monitor se montan UNA sola vez (TERMINAL 1 y 2 del PASO 4).
-Cada equipo se conecta a ese servidor.
+CASO A — el servidor está en ESTA misma máquina:
+  - Cacharranes: TERMINAL 3 y 4 igual que el PASO 7.
+  - El rival: lanza su equipo desde su carpeta.
 
-a) SI EL SERVIDOR ESTÁ EN ESTA MISMA MÁQUINA:
-   - Cacharranes: TERMINAL 3 y 4 igual que el PASO 4.
-   - El rival: lanza su equipo desde su carpeta (su propio comando).
+CASO B — el servidor está en OTRA máquina (hay que saber su IP, ej. 192.168.1.50):
+  - La IA de Cacharranes (TERMINAL 3) va IGUAL (siempre local, 127.0.0.1).
+  - Los jugadores apuntan a la IP del servidor con -h:
 
-b) SI EL SERVIDOR ESTÁ EN OTRA MÁQUINA (hay que saber su IP, ej. 192.168.1.50):
-   - La IA de Cacharranes va LOCAL igual (TERMINAL 3 sin cambios).
-   - Los jugadores de Cacharranes apuntan a la IP del servidor:
+      cd ~/RoboCup/CacharranesFC/src && ./start.sh -h 192.168.1.50 -t CacharranesFC
 
-       cd ~/CacharranesFC/src && ./start.sh -h 192.168.1.50 -t CacharranesFC
+ATAJO (hace TERMINAL 3 + 4 de una vez), con el servidor ya levantado:
 
-Regla de oro: la IA de Cacharranes SIEMPRE corre en la misma máquina que sus
-jugadores. El -h solo le dice a los jugadores dónde está el servidor del
-partido, NO mueve la IA.
+    cd ~/RoboCup/CacharranesFC && ./lanzar_torneo.sh                 # servidor local
+    cd ~/RoboCup/CacharranesFC && HOST=192.168.1.50 ./lanzar_torneo.sh   # servidor remoto
 
+--------------------------------------------------------------------------
+  COMPROBACIONES ANTES DE CADA PARTIDO (30 segundos)
+--------------------------------------------------------------------------
 
-## ATAJO — un solo comando para Cacharranes (en vez de TERMINAL 3 y 4)
+  - La IA imprime:  Modelo cargado de modelo_torneo.pt
+  - La IA imprime  [CONFIG] ... AGRESIVO=1 PASES_HELIOS=1 ZONA_REMATE=1
+  - Salen 11 líneas  "Jugador conectado"
+  - En el visor el equipo se llama  CacharranesFC  (no HELIOS_base)
 
-Con el servidor ya levantado (por quien sea):
+--------------------------------------------------------------------------
+  SI ALGO FALLA
+--------------------------------------------------------------------------
 
-  Servidor en la misma máquina:
-    cd ~/CacharranesFC && ./lanzar_torneo.sh
-
-  Servidor en otra máquina (IP 192.168.1.50):
-    cd ~/CacharranesFC && HOST=192.168.1.50 ./lanzar_torneo.sh
-
-Levanta la IA y los 11 jugadores juntos. Ctrl+C para detener.
-
-
-## SI ALGO FALLA
-
-- "no encuentro src/sample_player": falta compilar (PASO 2) o falta librcsc.
+- "sample_player: No such file": falta compilar (PASO 5) o falta librcsc (PASO 3).
+- "error while loading shared libraries": correr  sudo ldconfig.
 - "no encuentro modelo_torneo.pt": no se descargó el modelo; avisar a Erick.
-- Los jugadores no se conectan: la IA (TERMINAL 3) no estaba arriba antes.
+- Los jugadores NO se conectan: la IA (TERMINAL 3) no estaba arriba antes.
   Parar todo y arrancar en orden: servidor, IA, jugadores.
 - El equipo aparece como "HELIOS_base": faltó  -t CacharranesFC  en start.sh.
-- "torch" no se instala: revisar que se activó el .venv (source .venv/bin/activate).
+- "torch" no se instala: ¿se activó el entorno?  source .venv/bin/activate
 - El equipo se congela a mitad de partido: el servidor se montó con cansancio.
   Pedir que se use  server::stamina_capacity=-1  (como en TERMINAL 1).
+- rcssserver o librcsc no compilan: suele faltar una dependencia del PASO 1.
+  Copiar el error y mandárselo a Erick.
