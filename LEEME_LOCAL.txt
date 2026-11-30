@@ -1,0 +1,120 @@
+==========================================================================
+  CACHARRANES FC — instrucciones para quien monta el partido (sin IP)
+==========================================================================
+
+  Todo corre en TU maquina: el servidor, mi equipo, el rival y el monitor.
+  No hace falta ninguna IP.
+
+  Necesitas tener ya instalado (del curso): rcssserver, rcssmonitor,
+  librcsc, y un equipo rival (helios-base). Y Python con PyTorch.
+  Si ya corres partidos de RoboCup, lo tienes todo.
+
+--------------------------------------------------------------------------
+  PASO 1 — Descomprimir mi equipo
+--------------------------------------------------------------------------
+
+  Pon CacharranesFC.zip en  ~/RoboCup/  y descomprime:
+
+    cd ~/RoboCup
+    mkdir -p CacharranesFC
+    unzip CacharranesFC.zip -d CacharranesFC
+
+  Comprueba que esta el modelo entrenado (debe pesar ~28K, no 0):
+
+    ls -lh ~/RoboCup/CacharranesFC/modelo_torneo.pt
+
+--------------------------------------------------------------------------
+  PASO 2 — Compilar mi equipo (una sola vez)
+--------------------------------------------------------------------------
+
+    cd ~/RoboCup/CacharranesFC
+    ./bootstrap
+    ./configure
+    make -j$(nproc)
+
+  Comprueba que se creo el jugador:
+
+    ls -lh src/sample_player
+
+  Si falla por falta de librcsc, es que no esta instalada en esta maquina.
+
+--------------------------------------------------------------------------
+  PASO 3 — Preparar Python (si esta maquina no tiene torch)
+--------------------------------------------------------------------------
+
+  Comprueba si ya hay torch:
+
+    python3 -c "import torch; print('torch OK')"
+
+  - Si imprime "torch OK": listo, salta al PASO 4.
+  - Si da error, instalalo en un entorno dentro de mi carpeta:
+
+      cd ~/RoboCup/CacharranesFC
+      python3 -m venv .venv
+      source .venv/bin/activate
+      pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+--------------------------------------------------------------------------
+  PASO 4 — JUGAR (todo en esta maquina, sin IP)
+--------------------------------------------------------------------------
+
+  5 terminales, en este orden. Un comando en cada una.
+
+  TERMINAL 1 — el servidor del partido:
+    rcssserver server::coach=on server::coach_w_referee=on server::half_time=999999 server::game_logging=off server::text_logging=off server::stamina_capacity=-1
+
+  TERMINAL 2 — el monitor (ventana del campo):
+    rcssmonitor
+
+  TERMINAL 3 — mi IA (ESPERAR a que diga "esperando conexiones"):
+    cd ~/RoboCup/CacharranesFC && ZONA_REMATE=1 AGRESIVO=1 PASES_HELIOS=1 python3 -u python_ai/ai_server_v31.py --eval
+    # si creaste el .venv en el PASO 3, antes de esta linea pon:
+    #   source ~/RoboCup/CacharranesFC/.venv/bin/activate
+
+  TERMINAL 4 — mis 11 jugadores:
+    cd ~/RoboCup/CacharranesFC/src && ./start.sh -t CacharranesFC
+
+  TERMINAL 5 — el otro equipo (el rival, su propio comando):
+    # por ejemplo, helios-base:
+    cd ~/RoboCup/helios-base/src && ./start.sh -t HELIOS
+
+  Cuando esten los 22 jugadores, en el monitor pulsa Kick Off para empezar.
+
+--------------------------------------------------------------------------
+  ATAJO para mi equipo (hace TERMINAL 3 + 4 de una vez)
+--------------------------------------------------------------------------
+
+  Con el servidor (TERMINAL 1) ya levantado:
+
+    cd ~/RoboCup/CacharranesFC && ./lanzar_torneo.sh
+
+  (como el servidor esta en esta misma maquina, NO hace falta poner HOST.)
+
+--------------------------------------------------------------------------
+  COMPROBAR QUE MI EQUIPO ESTA BIEN (30 segundos)
+--------------------------------------------------------------------------
+
+  - La IA dice:  Modelo cargado de modelo_torneo.pt
+  - La IA dice:  [CONFIG] ... AGRESIVO=1 PASES_HELIOS=1 ZONA_REMATE=1
+  - Salen 11 lineas  "Jugador conectado"
+  - En el monitor mi equipo se llama  CacharranesFC
+
+--------------------------------------------------------------------------
+  PARAR TODO antes de otro partido
+--------------------------------------------------------------------------
+
+    pkill -9 sample_player; pkill -9 sample_coach; pkill -9 rcssserver; pkill -9 rcssmonitor; pkill -f ai_server_v31.py
+
+--------------------------------------------------------------------------
+  SI ALGO FALLA
+--------------------------------------------------------------------------
+
+  - "sample_player: No such file": falta compilar (PASO 2) o falta librcsc.
+  - "modelo_torneo.pt" no aparece: el zip llego incompleto, pedir de nuevo.
+  - Los jugadores no se conectan: la IA (TERMINAL 3) no estaba arriba antes.
+    Parar todo y arrancar en orden: servidor, IA, jugadores.
+  - Mi equipo sale como "HELIOS_base": falto  -t CacharranesFC  en start.sh.
+  - "ModuleNotFoundError: torch": activar el entorno (source .../.venv/bin/activate).
+  - Mi equipo se congela a mitad del partido: el servidor se monto con cansancio.
+    Usar el comando del servidor con  server::stamina_capacity=-1  (TERMINAL 1).
+==========================================================================
